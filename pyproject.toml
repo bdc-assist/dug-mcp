@@ -1,0 +1,21 @@
+[project]
+name = "dug-mcp"
+version = "0.0.0"
+description = "MCP server and agent API over the Dug biomedical knowledge graph"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "httpx>=0.27.0",
+    "mcp==1.27.1",
+    "openai",
+    "python-dotenv>=1.0.0",
+    "reasoner-transpiler>=2.0.0",
+    "redis==4.6.0",
+    "setuptools",
+    "uvicorn",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Findings that predate CI (ruff 0.17 defaults). Code left as-is; drop entries as the files are fixed or retired.
+"agent_api.py" = ["B005", "BLE001", "F401", "I001", "PLW0602", "S110", "SIM117"]
+"redismcp_server.py" = ["BLE001", "I001", "RUF010", "S110"]
