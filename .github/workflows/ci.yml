@@ -1,0 +1,23 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: bdc-assist/ci/.github/workflows/test-python.yml@v1.0.0
+    with:
+      # No test suite yet: import both entrypoints (agent_api needs its three env vars set).
+      test-command: MCP_SERVER_URL=x VLLM_URL=x MODEL=x uv run python -c "import redismcp_server, agent_api"
+  image:
+    needs: test
+    uses: bdc-assist/ci/.github/workflows/build-image.yml@v1.0.0
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    with:
+      image: ${{ github.event.repository.name }}
+      push: ${{ github.event_name == 'push' }}

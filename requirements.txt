@@ -1,6 +1,0 @@
-mcp==1.27.1
-redis==4.6.0
-setuptools
-python-dotenv>=1.0.0
-httpx>=0.27.0
-reasoner-transpiler>=2.0.0

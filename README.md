@@ -489,7 +489,8 @@ When connected via Claude Desktop or another MCP client, these prompts appear as
 ### Installation
 
 ```bash
-pip install -r requirements.txt
+uv sync                      # from pyproject.toml + uv.lock
+source .venv/bin/activate    # or prefix the commands below with `uv run`
 ```
 
 ### Run MCP server (stdio mode)
@@ -519,6 +520,16 @@ MCP_SERVER_URL=http://localhost:8000/sse \
 VLLM_URL=<your_vllm_endpoint>/v1 \
 MODEL=<model_name> \
   uvicorn agent_api:app --host 0.0.0.0 --port 8080
+```
+
+### Container image
+
+CI builds `ghcr.io/bdc-assist/dug-mcp:sha-<commit>` on every push to `main` (see `.github/workflows/ci.yml`). One image runs both processes, listening on `$PORT` (default `8000`), as UID `10001`:
+
+```bash
+docker run -p 8000:8000 --env-file .env <image>                       # MCP server (SSE); health: /health
+docker run -p 8000:8000 --env-file .env <image> \
+  sh -c 'exec uvicorn agent_api:app --host 0.0.0.0 --port ${PORT:-8000}'   # agent API; health: /health
 ```
 
 ---
