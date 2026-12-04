@@ -1,0 +1,8 @@
+# helm upgrade --install dug-search k8s/chart -n bdc-assist-dev -f k8s/values-search.yaml
+redis:
+  host: search-redis-master.bdc-search-dev.svc.cluster.local
+  graphName: test
+  passwordSecret: search-redis-secret
+ingress:
+  mcpHost: dug-mcp.apps.renci.org
+  agentHost: dug-agent.apps.renci.org
