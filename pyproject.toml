@@ -15,6 +15,12 @@ dependencies = [
     "uvicorn",
 ]
 
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
 [tool.ruff.lint.per-file-ignores]
 # Findings that predate CI (ruff 0.17 defaults). Code left as-is; drop entries as the files are fixed or retired.
 "agent_api.py" = ["B005", "BLE001", "F401", "I001", "PLW0602", "S110", "SIM117"]
