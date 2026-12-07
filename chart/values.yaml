@@ -1,0 +1,30 @@
+# dug-mcp's defaults; an environment sets the rest in bdc-assist/deploy envs/<env>/<release>.yaml:
+# REDIS_HOST, REDIS_GRAPH_NAME, REDIS_PASSWORD (secretEnv), VLLM_URL, MODEL and the ingress hosts.
+# Contract: bdc-assist/ci charts/common/README.md.
+image:
+  repository: ghcr.io/bdc-assist/dug-mcp
+  digest: ""
+env:
+  REDIS_PORT: "6379"
+  MAX_TOOL_TURNS: "5"
+  # the agent calls this release's own MCP server (env values go through tpl)
+  MCP_SERVER_URL: "http://{{ .Release.Name }}-server:8000/sse"
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "Content-Type"
+processes:
+  server:  # MCP server, SSE transport: the image's default command
+    port: 8000
+    health: /health
+    resources:
+      requests: {cpu: 250m, memory: 256Mi}
+      limits: {memory: 512Mi}
+  agent:   # agent API (vLLM tool calling against the server)
+    command: [sh, -c, "exec uvicorn agent_api:app --host 0.0.0.0 --port ${PORT}"]
+    port: 8000
+    health: /health
+    resources:
+      requests: {cpu: 250m, memory: 256Mi}
+      limits: {memory: 512Mi}

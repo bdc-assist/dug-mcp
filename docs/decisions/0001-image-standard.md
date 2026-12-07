@@ -13,3 +13,4 @@ Nov 30, 2026. Step 2 (pilot) of `bdc-assist/ci` `STANDARD.md`. Packaging and CI,
 | Ruff findings in `agent_api.py` and `redismcp_server.py` are ignored per file, not fixed. | They predate CI; fixing them changes code. `dug_build/`/`dug_serve/` will replace both files. |
 | `linux/amd64` only (was amd64 + arm64). | Decided Nov 30: nobody needs arm64. |
 | `k8s/` manifests left as they are (still `:latest`). | The deploy repo replaces them in step 7; nothing deploys from new tags until then. `:latest` stays untouched per spec. |
+| `chart/` (on the bdc-assist/ci `common` chart, v1.4.0): processes `server` (MCP, SSE) and `agent` (uvicorn), CORS on their ingresses, `MCP_SERVER_URL` pointing at the release's own server. | Charts live in app repos (ci decision 0004). Same processes, resources and CORS as the `k8s/chart` in #5; everything per-environment (Redis, graph, vLLM, hosts) moves to `bdc-assist/deploy`. |
