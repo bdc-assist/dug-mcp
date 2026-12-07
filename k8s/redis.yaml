@@ -1,0 +1,82 @@
+# FalkorDB (RedisGraph-compatible) holding the Dug KG.
+# Password secret (not committed):
+#   kubectl -n bdc-assist-dev create secret generic dug-redis-secret --from-literal=password=$(openssl rand -hex 16)
+# Load a dump (image redis must be >= the redis-ver in the RDB header):
+#   POD=$(kubectl -n bdc-assist-dev get pod -l app=dug-redis -o name | cut -d/ -f2)
+#   kubectl -n bdc-assist-dev cp data/dump.rdb $POD:/var/lib/falkordb/data/dump.rdb
+#   kubectl -n bdc-assist-dev exec $POD -- sh -c 'redis-cli -a "$REDIS_PASSWORD" --no-auth-warning SHUTDOWN NOSAVE'
+# NOSAVE matters: a normal shutdown would overwrite the copied dump with the empty in-memory DB.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dug-redis-data
+  namespace: bdc-assist-dev
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dug-redis
+  namespace: bdc-assist-dev
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dug-redis
+  template:
+    metadata:
+      labels:
+        app: dug-redis
+    spec:
+      containers:
+        - name: falkordb
+          image: falkordb/falkordb@sha256:725b74d400124862c9e0f318c56bfb3c55b97cd7f301d9dfe8685980fb3c8195
+          ports:
+            - containerPort: 6379
+          env:
+            - name: BROWSER
+              value: "0"
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dug-redis-secret
+                  key: password
+            - name: REDIS_ARGS
+              value: "--requirepass $(REDIS_PASSWORD)"
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/falkordb/data
+          resources:
+            requests:
+              memory: "3Gi"
+              cpu: "500m"
+            limits:
+              memory: "4Gi"  # ~2.2G dataset + BGSAVE COW headroom; ns quota limits.memory=8Gi
+              cpu: "2"
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: dug-redis-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dug-redis
+  namespace: bdc-assist-dev
+spec:
+  selector:
+    app: dug-redis
+  ports:
+    - port: 6379
+      targetPort: 6379

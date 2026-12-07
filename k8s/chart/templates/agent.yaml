@@ -1,35 +1,34 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: redis-graph-agent
-  namespace: bdc-assist-dev
+  name: {{ .Release.Name }}-agent
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: redis-graph-agent
+      app: {{ .Release.Name }}-agent
   template:
     metadata:
       labels:
-        app: redis-graph-agent
+        app: {{ .Release.Name }}-agent
     spec:
       imagePullSecrets:
-        - name: ghcr-pull-secret
+        - name: {{ .Values.imagePullSecret }}
       containers:
         - name: agent
-          image: ghcr.io/bdc-assist/dug-mcp:latest
+          image: {{ .Values.image }}
           command: ["uvicorn", "agent_api:app", "--host", "0.0.0.0", "--port", "8080"]
           ports:
             - containerPort: 8080
           env:
             - name: MCP_SERVER_URL
-              value: "http://redis-mcp-server.bdc-assist-dev.svc.cluster.local:8000/sse"
+              value: "http://{{ .Release.Name }}-mcp.{{ .Release.Namespace }}.svc.cluster.local:8000/sse"
             - name: VLLM_URL
-              value: "http://vllm-server.svc.cluster.local/v1"
+              value: {{ .Values.agent.vllmUrl | quote }}
             - name: MODEL
-              value: "google/gemma-3-12b-it"
+              value: {{ .Values.agent.model | quote }}
             - name: MAX_TOOL_TURNS
-              value: "5"
+              value: {{ .Values.agent.maxToolTurns | quote }}
           readinessProbe:
             httpGet:
               path: /health
@@ -47,11 +46,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: redis-graph-agent
-  namespace: bdc-assist-dev
+  name: {{ .Release.Name }}-agent
 spec:
   selector:
-    app: redis-graph-agent
+    app: {{ .Release.Name }}-agent
   ports:
     - port: 8080
       targetPort: 8080

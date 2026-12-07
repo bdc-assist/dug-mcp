@@ -1,0 +1,49 @@
+query	expected	also_acceptable	kind
+heart attack	MONDO:0005068	UMLS:C4699470	synonym
+high blood pressure	MONDO:0005044		synonym
+stroke	MONDO:0005098		synonym
+Crohn's disease	MONDO:0005011		synonym
+COPD	MONDO:0005002		synonym
+high cholesterol	HP:0003124		synonym
+Alzheimer's disease	MONDO:0004975		synonym
+shortness of breath	HP:0002094		synonym
+kidney stones	MONDO:0008171		synonym
+loss of smell	MONDO:0010528		synonym
+diabetes	MONDO:0005015	UMLS:C0011847	synonym
+depression	MONDO:0002050	MONDO:0002009	synonym
+blood clot	MONDO:0000831	UBERON:0010210|UMLS:C0302148|UMLS:C0087086	synonym
+HIV	MONDO:0005109	NCBITaxon:12721	synonym
+long COVID	MONDO:0100233		hard
+preterm birth	HP:0001622		hard
+blood thinner	CHEBI:50249		hard
+sleep apnea	MONDO:0005296		name
+sickle cell disease	MONDO:0011382		name
+body mass index	EFO:0004340	UMLS:C1305855	name
+smoking	UMLS:C0037369		name
+kidney failure	MONDO:0001106		name
+asthma	MONDO:0004979		name
+heart failure	MONDO:0005252		name
+atrial fibrillation	MONDO:0004981		name
+pulmonary embolism	MONDO:0005279		name
+emphysema	MONDO:0004849		name
+obesity	MONDO:0011122		name
+dementia	MONDO:0001627		name
+chest pain	HP:0100749		name
+fatigue	HP:0012378		name
+cough	HP:0012735		name
+fever	HP:0001945		name
+lung cancer	MONDO:0008903		name
+breast cancer	MONDO:0007254		name
+hepatitis C	MONDO:0005231		name
+aspirin	CHEBI:15365		name
+statin	CHEBI:87631		name
+insomnia	MONDO:0013600		name
+snoring	HP:0025267		name
+preeclampsia	MONDO:0005081		name
+gout	MONDO:0005393		name
+arthritis	MONDO:0005578		name
+osteoporosis	MONDO:0005298		name
+anemia	MONDO:0002280		name
+COVID-19	MONDO:0100096		name
+heartburn	MONDO:0007186		name
+bronchitis	MONDO:0003781		name

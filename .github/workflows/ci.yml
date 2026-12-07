@@ -19,8 +19,9 @@ jobs:
     if: github.event.action != 'edited'  # a title or description edit doesn't rerun the build
     uses: bdc-assist/ci/.github/workflows/test-python.yml@v1.4.0
     with:
-      # No test suite yet: import both entrypoints (agent_api needs its three env vars set).
-      test-command: MCP_SERVER_URL=x VLLM_URL=x MODEL=x uv run python -c "import redismcp_server, agent_api"
+      # Import every entrypoint (agent_api needs its three env vars set), then the unit tests.
+      # tests/test_live.py skips itself without DUG_TEST_REDIS (needs a served v2 graph).
+      test-command: MCP_SERVER_URL=x VLLM_URL=x MODEL=x uv run python -c "import redismcp_server, agent_api, dug_mcp.app" && uv run python -m pytest -q
   image:
     needs: test
     uses: bdc-assist/ci/.github/workflows/build-image.yml@v1.4.0
