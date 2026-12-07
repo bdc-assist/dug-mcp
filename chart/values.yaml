@@ -1,30 +1,24 @@
-# dug-mcp's defaults; an environment sets the rest in bdc-assist/deploy envs/<env>/<release>.yaml:
-# REDIS_HOST, REDIS_GRAPH_NAME, REDIS_PASSWORD (secretEnv), VLLM_URL, MODEL and the ingress hosts.
-# Contract: bdc-assist/ci charts/common/README.md.
+# One release per Redis graph backend; resources are named <release>-mcp / <release>-agent.
+# Environments set these in bdc-assist/deploy envs/<env>/<release>.yaml.
 image:
   repository: ghcr.io/bdc-assist/dug-mcp
-  digest: ""
-env:
-  REDIS_PORT: "6379"
-  MAX_TOOL_TURNS: "5"
-  # the agent calls this release's own MCP server (env values go through tpl)
-  MCP_SERVER_URL: "http://{{ .Release.Name }}-server:8000/sse"
+  digest: ""          # required: sha256:<64 hex> (bdc-assist/deploy scripts/set-image.sh)
+
+server: legacy        # legacy = redismcp_server.py (the image's default command, v1 graphs)
+                      # v2 = dug_mcp.app: /mcp, /sse and the Data Portal REST API (v2 graph, e.g. bdc-all-v2)
+
+redis:
+  host: ""            # required
+  port: 6379
+  graphName: ""       # required
+  passwordSecret: ""  # secret name with key `password`; given to the MCP server only
+
+agent:
+  vllmUrl: http://vllm-server.svc.cluster.local/v1
+  model: google/gemma-3-12b-it
+  maxToolTurns: 5
+
+# Empty host = no ingress for that component.
 ingress:
-  annotations:
-    nginx.ingress.kubernetes.io/enable-cors: "true"
-    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, OPTIONS"
-    nginx.ingress.kubernetes.io/cors-allow-headers: "Content-Type"
-processes:
-  server:  # MCP server, SSE transport: the image's default command
-    port: 8000
-    health: /health
-    resources:
-      requests: {cpu: 250m, memory: 256Mi}
-      limits: {memory: 512Mi}
-  agent:   # agent API (vLLM tool calling against the server)
-    command: [sh, -c, "exec uvicorn agent_api:app --host 0.0.0.0 --port ${PORT}"]
-    port: 8000
-    health: /health
-    resources:
-      requests: {cpu: 250m, memory: 256Mi}
-      limits: {memory: 512Mi}
+  mcpHost: ""
+  agentHost: ""

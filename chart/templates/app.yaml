@@ -1,1 +1,36 @@
+{{- /*
+dug-mcp's values (image, server, redis, agent, ingress) translated into the common chart's
+(bdc-assist/ci charts/common/README.md), which renders the objects and enforces the standard:
+digest-only image, UID 10001, read-only root, probes, resource limits.
+*/ -}}
+{{- $v := .Values -}}
+{{- $resources := dict "requests" (dict "cpu" "250m" "memory" "256Mi") "limits" (dict "cpu" "500m" "memory" "512Mi") -}}
+
+{{- $mcp := dict "port" 8000 "health" "/health" "resources" $resources "ingress" (dict "host" $v.ingress.mcpHost) -}}
+{{- $_ := set $mcp "env" (dict
+      "REDIS_HOST" (required "redis.host is required" $v.redis.host)
+      "REDIS_PORT" (toString $v.redis.port)
+      "REDIS_GRAPH_NAME" (required "redis.graphName is required" $v.redis.graphName)) -}}
+{{- with $v.redis.passwordSecret -}}
+{{- $_ := set $mcp "secretEnv" (list (dict "name" "REDIS_PASSWORD" "secret" . "key" "password")) -}}
+{{- end -}}
+{{- if eq $v.server "v2" -}}
+{{- $_ := set $mcp "command" (list "sh" "-c" "exec uvicorn dug_mcp.app:app --host 0.0.0.0 --port ${PORT}") -}}
+{{- else if ne $v.server "legacy" -}}
+{{- fail (printf "server must be legacy or v2, got %q" $v.server) -}}
+{{- end -}}
+
+{{- $agent := dict "port" 8080 "health" "/health" "resources" $resources "ingress" (dict "host" $v.ingress.agentHost) -}}
+{{- $_ := set $agent "command" (list "sh" "-c" "exec uvicorn agent_api:app --host 0.0.0.0 --port ${PORT}") -}}
+{{- $_ := set $agent "env" (dict
+      "MCP_SERVER_URL" (printf "http://%s-mcp.%s.svc.cluster.local:8000/sse" .Release.Name .Release.Namespace)
+      "VLLM_URL" $v.agent.vllmUrl
+      "MODEL" $v.agent.model
+      "MAX_TOOL_TURNS" (toString $v.agent.maxToolTurns)) -}}
+
+{{- $_ := set $v "processes" (dict "mcp" $mcp "agent" $agent) -}}
+{{- $_ := set $v.ingress "annotations" (dict
+      "nginx.ingress.kubernetes.io/enable-cors" "true"
+      "nginx.ingress.kubernetes.io/cors-allow-methods" "GET, POST, OPTIONS"
+      "nginx.ingress.kubernetes.io/cors-allow-headers" "Content-Type") -}}
 {{ include "common.app" . }}

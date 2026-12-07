@@ -1,5 +1,5 @@
 # Values for chart-check's test render only.
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-processes:
-  server: {ingress: {host: dug-mcp.example.org}}
+redis: {host: redis.example, graphName: test, passwordSecret: redis-secret}
+ingress: {mcpHost: dug-mcp.example.org}
