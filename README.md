@@ -1,5 +1,48 @@
 # DUG MCP Server
 
+## v2 server (`dug_mcp/`), replacing `redismcp_server.py`
+
+MCP tools and the Data Portal REST API over the dug-kg-builder **v2** graph (`bdc-all-v2`), from one
+query layer (`dug_mcp/kg.py`). Results are ranked by the edge evidence the v2 build adds
+(`confidence_tier` <= 2, then lexical support, candidate rank, program frequency). Every variable/study
+carries `evidence_paths`: the matched words, field, tier and the graph triples behind the match.
+Decisions: `docs/decisions/0002-v2-server.md`.
+
+```bash
+uv sync
+REDIS_HOST=127.0.0.1 REDIS_PORT=16380 REDIS_GRAPH_NAME=bdc-all-v2 uv run uvicorn dug_mcp.app:app --port 8000
+#   /mcp  MCP streamable HTTP     /sse  MCP SSE (legacy clients)     /docs  REST OpenAPI     /health
+uv run python -m dug_mcp.app --stdio                       # MCP over stdio (Claude Desktop)
+
+uv run python -m pytest                                    # unit tests; live tests skip
+DUG_TEST_REDIS=redis://127.0.0.1:16380 uv run python -m pytest tests/test_live.py   # gates vs eval gold data
+```
+
+| MCP tool | REST | What |
+|---|---|---|
+| `list_programs` | `GET /programs` | The 12 BDC programs (RECOVER, TOPMed, BioLINCC, ...) with study/variable counts |
+| `search_concepts` | `GET /search/concepts?q=` | Concepts by name/synonym, exact matches first, with variable counts |
+| `find_variables` | `GET /variables?concept=&q=` | Variables for concepts/terms, best evidence first; `text_matches` reach unannotated variables |
+| `find_studies` | `GET /studies?concept=&q=` | Studies about a topic (description first, then variable counts); title search |
+| `find_cohort` | `GET /cohort?group=a,b&group=c` | Studies covering every group (AND), alternatives within a group (OR), intersected in the graph |
+| `get_variable` | `GET /variables/{id}` | One variable (prefixed, bare or versionless id): studies, datasets, concept links |
+| `get_study` | `GET /studies/{id}` | One study (newest version for `phs…` without version): concepts, datasets, counts |
+| `explain_concept` | `GET /concepts/{id}/neighbors` | ROBOKOP neighbours by predicate, negated edges first, with provenance |
+| `cypher` | — | Read-only Cypher; registered only with `DUG_ENABLE_CYPHER=1` |
+
+`program=` restricts find_variables / find_studies / find_cohort. find_variables groups a question repeated
+at each visit (same description, same study) into one item with `repeats` (`group_repeats=false` to list
+each). `compact` drops evidence triples and dataset lists: on by default for MCP tools, off for REST.
+get_study returns the largest `max_datasets` (20) datasets plus `n_datasets`.
+
+Env: `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_GRAPH_NAME` (default `bdc-all-v2`),
+`DUG_QUERY_TIMEOUT_MS` (5000), `DUG_ENABLE_CYPHER` (0). Text resolves to concepts locally (graph full-text
+index); Name Resolution SRI / SapBERT are called only when no exact local match exists.
+
+Everything below documents the v1 server (`redismcp_server.py`, old `test` graph), which stays until cutover.
+
+---
+
 A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for querying a biomedical knowledge graph stored in Redis (RedisGraph). Supports both **stdio** (Claude Desktop) and **SSE** (HTTP) transports.
 
 ## Overview
