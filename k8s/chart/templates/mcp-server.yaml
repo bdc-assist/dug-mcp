@@ -1,37 +1,38 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: redis-mcp-server
-  namespace: bdc-assist-dev
+  name: {{ .Release.Name }}-mcp
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: redis-mcp-server
+      app: {{ .Release.Name }}-mcp
   template:
     metadata:
       labels:
-        app: redis-mcp-server
+        app: {{ .Release.Name }}-mcp
     spec:
       imagePullSecrets:
-        - name: ghcr-pull-secret
+        - name: {{ .Values.imagePullSecret }}
       containers:
         - name: redis-mcp-server
-          image: ghcr.io/bdc-assist/dug-mcp:latest
+          image: {{ .Values.image }}
           ports:
             - containerPort: 8000
           env:
             - name: REDIS_HOST
-              value: "search-redis-master.bdc-search-dev.svc.cluster.local"
+              value: {{ required "redis.host" .Values.redis.host | quote }}
             - name: REDIS_PORT
-              value: "6379"
+              value: {{ .Values.redis.port | quote }}
+            {{- with .Values.redis.passwordSecret }}
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: search-redis-secret
+                  name: {{ . }}
                   key: password
+            {{- end }}
             - name: REDIS_GRAPH_NAME
-              value: "test"
+              value: {{ required "redis.graphName" .Values.redis.graphName | quote }}
           readinessProbe:
             httpGet:
               path: /health
@@ -49,11 +50,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: redis-mcp-server
-  namespace: bdc-assist-dev
+  name: {{ .Release.Name }}-mcp
 spec:
   selector:
-    app: redis-mcp-server
+    app: {{ .Release.Name }}-mcp
   ports:
     - port: 8000
       targetPort: 8000

@@ -1,0 +1,9 @@
+# helm upgrade --install dug-bdc-all k8s/chart -n bdc-assist-dev -f k8s/values-bdc-all.yaml
+# Redis backend: k8s/redis.yaml (applied separately, shared across releases).
+redis:
+  host: dug-redis.bdc-assist-dev.svc.cluster.local
+  graphName: bdc-all
+  passwordSecret: dug-redis-secret
+ingress:
+  mcpHost: dug-mcp-bdc-all.apps.renci.org
+  agentHost: dug-agent-bdc-all.apps.renci.org

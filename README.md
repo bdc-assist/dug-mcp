@@ -579,18 +579,23 @@ docker run -p 8000:8000 --env-file .env <image> \
 
 ## Kubernetes Deployment
 
+Helm chart `k8s/chart` deploys MCP server + agent (+ ingresses); one release per Redis graph backend, resources named `<release>-mcp` / `<release>-agent`.
+
+| Release | Values | Backend | Hosts |
+|---|---|---|---|
+| `dug-search` | `k8s/values-search.yaml` | `search-redis-master.bdc-search-dev`, graph `test` | `dug-mcp` / `dug-agent.apps.renci.org` |
+| `dug-bdc-all` | `k8s/values-bdc-all.yaml` | `dug-redis` (`k8s/redis.yaml`), graph `bdc-all` | `dug-mcp-bdc-all` / `dug-agent-bdc-all.apps.renci.org` |
+
 ```bash
-# Deploy all services
-kubectl apply -f k8s/mcp-server.yaml
-kubectl apply -f k8s/agent.yaml
-kubectl apply -f k8s/ingress.yaml
+kubectl apply -f k8s/redis.yaml   # FalkorDB backend for dug-bdc-all; dump-loading steps in file header
+helm upgrade --install dug-search k8s/chart -n bdc-assist-dev -f k8s/values-search.yaml
+helm upgrade --install dug-bdc-all k8s/chart -n bdc-assist-dev -f k8s/values-bdc-all.yaml
 
 # Restart pods to pull a new image
-kubectl rollout restart deployment/redis-mcp-server deployment/redis-graph-agent -n <namespace>
-
-# Check pod status
-kubectl get pods -n <namespace> -l 'app in (redis-mcp-server,redis-graph-agent)'
+kubectl rollout restart deployment/dug-search-mcp deployment/dug-search-agent -n bdc-assist-dev
 ```
+
+Namespace quota is `limits.memory=8Gi`; `dug-redis` takes 4Gi, each release 1Gi.
 
 ---
 

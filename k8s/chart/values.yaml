@@ -1,0 +1,18 @@
+image: ghcr.io/bdc-assist/dug-mcp:latest
+imagePullSecret: ghcr-pull-secret
+
+redis:
+  host: ""            # required
+  port: 6379
+  graphName: ""       # required
+  passwordSecret: ""  # secret name with key `password`
+
+agent:
+  vllmUrl: http://vllm-server.svc.cluster.local/v1
+  model: google/gemma-3-12b-it
+  maxToolTurns: 5
+
+# Empty host = no ingress for that component.
+ingress:
+  mcpHost: ""
+  agentHost: ""
