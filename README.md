@@ -524,7 +524,7 @@ MODEL=<model_name> \
 
 ### Container image
 
-CI builds `ghcr.io/bdc-assist/dug-mcp:sha-<commit>` on every push to `main` (see `.github/workflows/ci.yml`). One image runs both processes, listening on `$PORT` (default `8000`), as UID `10001`:
+CI builds `ghcr.io/bdc-assist/dug-mcp:sha-<commit>` on every push to `main` (see `.github/workflows/ci.yml`). A merge whose PR title is `feat:`, `fix:` or breaking (`!`) is also released: tag `vX.Y.Z`, a GitHub Release, and image tags `X.Y.Z` / `X.Y` on the same digest. One image runs both processes, listening on `$PORT` (default `8000`), as UID `10001`:
 
 ```bash
 docker run -p 8000:8000 --env-file .env <image>                       # MCP server (SSE); health: /health
