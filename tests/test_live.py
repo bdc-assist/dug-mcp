@@ -9,6 +9,7 @@ import asyncio
 import csv
 import json
 import os
+import re
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -171,3 +172,35 @@ def test_get_study_caps_datasets():
 
 def test_compact_payload_size():
     assert len(json.dumps(kg.compact(run(kg.find_studies(["asthma"], limit=10))))) < 25_000  # was ~750 KB-class blowups before caps
+
+
+def _keys(obj):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield k
+            yield from _keys(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _keys(v)
+
+
+def test_every_returned_field_is_described():
+    """Each key a tool returns (full output) is named in that tool's description, so the LLM can read it."""
+    from dug_mcp.app import mcp
+    docs = {t.name: t.description for t in run(mcp.list_tools())}
+    calls = {
+        "list_programs": kg.list_programs(),
+        "search_concepts": kg.search_concepts("asthma", external=False),
+        "find_variables": kg.find_variables(["asthma"], "asthma", program="RECOVER"),
+        "find_studies": kg.find_studies(["asthma"], "ARIC"),
+        "find_cohort": kg.find_cohort([["asthma"], ["obesity", "BMI"]]),
+        "get_variable": kg.get_variable("phv00000479"),
+        "get_study": kg.get_study("phs003461"),
+        "explain_concept": kg.explain_concept("MONDO:0004979"),
+    }
+    missing = {}
+    for name, call in calls.items():
+        doc = docs[name]
+        missing[name] = sorted({k for k in _keys(run(call)) if not re.search(rf"\b{re.escape(k)}\b", doc)
+                                and not (k.endswith("_qualifier") and "*_qualifier" in doc)})
+    assert not any(missing.values()), missing
