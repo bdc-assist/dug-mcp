@@ -1,0 +1,10 @@
+apiVersion: v2
+name: dug-mcp
+description: Dug KG MCP server + agent, one release per Redis graph backend
+type: application
+version: 0.0.0       # release.yml publishes the chart with the app's release version
+appVersion: "0.0.0"
+dependencies:
+  - name: common     # renders the objects and enforces the bdc-assist standard
+    version: 1.5.0   # a bdc-assist/ci tag; bump it with the ci version
+    repository: oci://ghcr.io/bdc-assist/charts

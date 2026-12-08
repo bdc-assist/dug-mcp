@@ -1,0 +1,24 @@
+# One release per Redis graph backend; resources are named <release>-mcp / <release>-agent.
+# Environments set these in bdc-assist/deploy envs/<env>/<release>.yaml.
+image:
+  repository: ghcr.io/bdc-assist/dug-mcp
+  digest: ""          # required: sha256:<64 hex> (bdc-assist/deploy scripts/set-image.sh)
+
+server: legacy        # legacy = redismcp_server.py (the image's default command, v1 graphs)
+                      # v2 = dug_mcp.app: /mcp, /sse and the Data Portal REST API (v2 graph, e.g. bdc-all-v2)
+
+redis:
+  host: ""            # required
+  port: 6379
+  graphName: ""       # required
+  passwordSecret: ""  # secret name with key `password`; given to the MCP server only
+
+agent:
+  vllmUrl: http://vllm-server.svc.cluster.local/v1
+  model: google/gemma-3-12b-it
+  maxToolTurns: 5
+
+# Empty host = no ingress for that component.
+ingress:
+  mcpHost: ""
+  agentHost: ""

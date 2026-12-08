@@ -567,7 +567,7 @@ MODEL=<model_name> \
 
 ### Container image
 
-CI builds `ghcr.io/bdc-assist/dug-mcp:sha-<commit>` on every push to `main` (see `.github/workflows/ci.yml`). One image runs both processes, listening on `$PORT` (default `8000`), as UID `10001`:
+CI builds `ghcr.io/bdc-assist/dug-mcp:sha-<commit>` on every push to `main` (see `.github/workflows/ci.yml`). A merge whose PR title is `feat:`, `fix:` or breaking (`!`) is also released: tag `vX.Y.Z`, a GitHub Release, image tags `X.Y.Z` / `X.Y` on the same digest, and the Helm chart in `chart/` published as `oci://ghcr.io/bdc-assist/charts/dug-mcp` with the same version. Environments (hosts, Redis, vLLM) live in the private `bdc-assist/deploy` repo; `k8s/` is superseded by `chart/`. One image runs both processes, listening on `$PORT` (default `8000`), as UID `10001`:
 
 ```bash
 docker run -p 8000:8000 --env-file .env <image>                       # MCP server (SSE); health: /health
@@ -579,7 +579,9 @@ docker run -p 8000:8000 --env-file .env <image> \
 
 ## Kubernetes Deployment
 
-Helm chart `k8s/chart` deploys MCP server + agent (+ ingresses); one release per Redis graph backend, resources named `<release>-mcp` / `<release>-agent`.
+Helm chart `chart/` deploys MCP server + agent (+ ingresses); one release per Redis graph backend, resources named `<release>-mcp` / `<release>-agent`. It renders through the bdc-assist/ci `common` chart (digest-only image, UID 10001, read-only root, probes, limits) and is published with each release as `oci://ghcr.io/bdc-assist/charts/dug-mcp`. `server: legacy` (default) runs `redismcp_server.py`; `server: v2` runs `dug_mcp.app` (`/mcp`, `/sse`, REST) for a v2 graph. Values: `chart/values.yaml`; the Redis password reaches only the MCP server.
+
+New releases and their values live in the private `bdc-assist/deploy` repo. The two below were installed from this chart's earlier version (`k8s/chart`); their `k8s/values-*.yaml` still work with `chart/` plus an `image.digest`. The new chart's label selectors differ, and a Deployment's selector can't change, so moving them onto it means reinstalling, not `helm upgrade`.
 
 | Release | Values | Backend | Hosts |
 |---|---|---|---|
@@ -588,11 +590,10 @@ Helm chart `k8s/chart` deploys MCP server + agent (+ ingresses); one release per
 
 ```bash
 kubectl apply -f k8s/redis.yaml   # FalkorDB backend for dug-bdc-all; dump-loading steps in file header
-helm upgrade --install dug-search k8s/chart -n bdc-assist-dev -f k8s/values-search.yaml
-helm upgrade --install dug-bdc-all k8s/chart -n bdc-assist-dev -f k8s/values-bdc-all.yaml
-
-# Restart pods to pull a new image
-kubectl rollout restart deployment/dug-search-mcp deployment/dug-search-agent -n bdc-assist-dev
+helm dependency build chart       # fetches the common chart
+helm upgrade --install dug-search chart -n bdc-assist-dev -f k8s/values-search.yaml --set image.digest=sha256:<digest>
+helm upgrade --install dug-bdc-all chart -n bdc-assist-dev -f k8s/values-bdc-all.yaml --set image.digest=sha256:<digest>
+# a new digest rolls the pods; images are pinned by digest, never :latest
 ```
 
 Namespace quota is `limits.memory=8Gi`; `dug-redis` takes 4Gi, each release 1Gi.

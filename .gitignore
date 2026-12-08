@@ -5,3 +5,7 @@ __pycache__/
 *.pyo
 .claude/
 test_mcp.py
+
+# helm dependency downloads
+chart/charts/
+chart/Chart.lock

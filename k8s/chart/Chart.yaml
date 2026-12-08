@@ -1,5 +1,0 @@
-apiVersion: v2
-name: dug-mcp
-description: Dug KG MCP server + agent, one release per Redis graph backend
-version: 0.1.0
-appVersion: "latest"
