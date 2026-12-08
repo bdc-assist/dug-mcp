@@ -6,6 +6,7 @@ Env: REDIS_HOST, REDIS_PORT, REDIS_PASSWORD, REDIS_GRAPH_NAME (default bdc-all-v
 DUG_QUERY_TIMEOUT_MS (5000), DUG_ENABLE_CYPHER (0: the raw read-only cypher tool is off).
 """
 
+import inspect
 import os
 import sys
 from typing import Annotated
@@ -38,6 +39,41 @@ biomedical concepts the variables were annotated with.
 
 mcp = FastMCP("dug-kg", instructions=INSTRUCTIONS, host="0.0.0.0", stateless_http=True, json_response=True)
 
+# Response field glossary, appended to each tool's description: the description is the only text every client
+# (Claude Desktop, bdc-assist's langchain adapter, agent_api.py) shows the model; server instructions and
+# outputSchema are dropped by some. tests/test_live.py checks that every returned key is named here.
+WARNINGS = ("warnings: read first; says when a term was swapped for a near match, a filter was inferred, or why "
+            "a result is empty")
+CONCEPT = ("resolved_concepts[]: what each input became. term = your input; id = concept CURIE; name; category = "
+           "Biolink type; n_variables = variables linked at tier 1-2; hub = true above 5,000 variables (too generic, "
+           "mostly noise); match.method = local_exact (exact name/synonym), local_fts (closest text hit: check it), "
+           "curie (you gave the id), name_resolution / sapbert (external lookup); match.field = name or synonym")
+VARIABLE = ("variable: id = graph id (pass to get_variable); dug_id = dbGaP accession (phv...; non-dbGaP data such "
+            "as RECOVER have synthetic ids); name = variable name, often a code (MF10); description = the question or "
+            "measurement, the best guide to meaning; data_type; programs; studies[] {id, name, link = dbGaP page}; "
+            "link = dbGaP variable page (phv ids only); n_datasets = forms/tables holding it (0 = none recorded); "
+            "relevance_score = score of its best evidence path")
+EVIDENCE = ("evidence_paths[] (why it matched, best first): via = mentions (concept annotation on the variable), "
+            "study_mentions (on the study description), text_match (query words in the text, no concept link); "
+            "concept {id, name}; matched_spans = the words that produced the link (quote them); span_fields = where "
+            "(name, description); confidence_tier 1 = the concept is named exactly in the text or is the annotator's "
+            "top pick for those words, 2 = weaker or sibling match, verify against the description; lexical_support "
+            "= exact (concept name/synonym appears as a phrase), token (shares a word), none (no shared word); score "
+            "= ranking value, ~0.9 tier-1 exact, 0.6-0.8 other tier 1, 0.3-0.6 tier 2, <=0.2 text match; "
+            "fts_terms = words searched (text_match). compact=false adds candidate_rank / candidate_count (annotator's "
+            "rank of this concept among candidates for the same words), program_frequency (share of the program's "
+            "variables with this link; high = generic), triples (graph edges), knowledge_source, index, fts_score")
+STUDY = ("study: id (pass to get_study); name, often an internal code (RC_Pediatrics_GRU); link = dbGaP page; "
+         "programs")
+
+
+def fields(*parts: str):
+    """Append a 'Response fields' section to the tool's docstring (read by @mcp.tool, so list this decorator below it)."""
+    def add(fn):
+        fn.__doc__ = inspect.cleandoc(fn.__doc__) + "\n\nResponse fields:\n" + "\n".join(f"- {p}" for p in parts)
+        return fn
+    return add
+
 
 async def _safe(coro, small: bool = False) -> dict:
     """Tool errors as {"error": ...}, which bdc-assist reports instead of guessing; `small` = kg.compact()."""
@@ -51,12 +87,18 @@ async def _safe(coro, small: bool = False) -> dict:
 
 
 @mcp.tool()
+@fields("programs[]: name (use as program=); n_studies; n_variables = all variables in the program; "
+        "examples = names of its 3 largest studies")
 async def list_programs() -> dict:
     """BDC programs with their number of studies and variables and example study names."""
     return await _safe(kg.list_programs())
 
 
 @mcp.tool()
+@fields("query", "concepts[]: id = CURIE (pass as concepts= or to explain_concept); name; category = Biolink "
+        "type; synonyms (up to 5); n_variables = variables linked at tier 1-2 (0 = no data to find); hub = true "
+        "above 5,000 variables (too generic); match.method = local_exact / local_fts / name_resolution / sapbert; "
+        "match.field = name or synonym when exact", WARNINGS)
 async def search_concepts(query: str, limit: int = 10) -> dict:
     """Find biomedical concepts (diseases, phenotypes, measurements, drugs, ...) by name or synonym.
     Exact name/synonym matches come first; n_variables tells how many study variables link to each.
@@ -65,6 +107,11 @@ async def search_concepts(query: str, limit: int = 10) -> dict:
 
 
 @mcp.tool()
+@fields(VARIABLE, "repeats {n, ids} = the same question asked n times in this study (e.g. each visit); ids = the "
+        "first 5, this one included", EVIDENCE, "text_matches[]: variables whose name/description contain the query "
+        "words, same variable fields; dark = true when the variable has no concept links at all", CONCEPT,
+        "total = variables linked to the concepts, each repeat counted (text_matches not included); offset; "
+        "program = filter applied", WARNINGS)
 async def find_variables(concepts: list[str] | None = None, query: str | None = None, program: str | None = None,
                          max_tier: int = 2, limit: int = 25, offset: int = 0, group_repeats: bool = True,
                          compact: bool = True) -> dict:
@@ -80,6 +127,14 @@ async def find_variables(concepts: list[str] | None = None, query: str | None = 
 
 
 @mcp.tool()
+@fields(STUDY, "has_description = false when dbGaP gave none (e.g. RECOVER); about_concept = the study's "
+        "own description mentions the concept; n_variables = this study's variables linked to the concepts (not the "
+        "study size: see get_study); n_tier1 = how many of those are tier 1; study_evidence[] = evidence paths from "
+        "the description, same fields as evidence_paths; top_variables[] = up to 3 best variables, one per distinct "
+        "question {id, name, description, relevance_score, evidence_paths}", EVIDENCE,
+        "title_matches[] {id, name, link, programs} = studies whose name or description contains the query, "
+        "independent of concepts", CONCEPT, "total = studies matched (page with offset); offset; program = filter "
+        "applied, possibly taken from query", WARNINGS)
 async def find_studies(concepts: list[str] | None = None, query: str | None = None, program: str | None = None,
                        max_tier: int = 2, limit: int = 10, offset: int = 0, compact: bool = True) -> dict:
     """Studies covering a topic or matching a name.
@@ -98,6 +153,13 @@ async def find_studies(concepts: list[str] | None = None, query: str | None = No
 
 
 @mcp.tool()
+@fields("groups[] {group = index, terms = your input, concepts = what they resolved to, fields as "
+        "resolved_concepts}", CONCEPT, STUDY, "studies[] (cover every group, most variables first): n_variables = "
+        "linked variables summed over groups; per_group[] {group, n_variables, best_tier = strongest tier in that "
+        "group (1 = strong), sample_variables[] = one per distinct question {id, name, description, relevance_score, "
+        "evidence_paths}}", EVIDENCE, "partial_studies[] {id, name, link, groups_covered = indexes of the groups it "
+        "has, n_variables} = up to 5 closest studies missing a group; total = studies covering all groups; program "
+        "= filter applied", WARNINGS)
 async def find_cohort(groups: list[list[str]], program: str | None = None, max_tier: int = 2, limit: int = 20,
                       compact: bool = True) -> dict:
     """Studies that have variables for ALL groups at once, for cohort feasibility. Each group is a list of
@@ -108,6 +170,9 @@ async def find_cohort(groups: list[list[str]], program: str | None = None, max_t
 
 
 @mcp.tool()
+@fields(VARIABLE, EVIDENCE, "is_cde = true for a Common Data Element; dataset_names; datasets[] "
+        "{id, name} (compact=false); hidden_mentions = tier-3 links hidden as noise; other_versions = ids of the "
+        "same variable in older study versions")
 async def get_variable(variable_id: str, compact: bool = True) -> dict:
     """One study variable by id (dbGaP:phv00000479.v1.p1, phv00000479.v1.p1 or phv00000479): description,
     studies and every concept it links to with evidence. compact=false adds datasets and evidence triples."""
@@ -115,6 +180,12 @@ async def get_variable(variable_id: str, compact: bool = True) -> dict:
 
 
 @mcp.tool()
+@fields(STUDY, "dug_id = dbGaP accession; has_description = false when dbGaP gave none; description "
+        "(first 1,500 chars; null when none); description_truncated = true when cut; n_variables = all variables in "
+        "the study; concepts[] = up to 20 concepts the description mentions {concept = CURIE, concept_name, "
+        "category, matched_spans, confidence_tier}; n_datasets = all datasets (0 = none recorded); datasets[] = "
+        "largest first {id, name, n_variables}: a dataset is one form field in RECOVER but a whole table in dbGaP "
+        "studies; other_versions = ids of older study versions")
 async def get_study(study_id: str, max_datasets: int = 20, compact: bool = True) -> dict:
     """One study by id (dbGaP:phs000007.v35.p1, phs000007.v35.p1 or phs000007 for the newest version):
     name, description (null when dbGaP has none), program, variable count, the concepts its description
@@ -124,6 +195,17 @@ async def get_study(study_id: str, max_datasets: int = 20, compact: bool = True)
 
 
 @mcp.tool()
+@fields("concept {id, name, category, n_variables, hub}", "relationships[] = one per predicate and "
+        "direction: predicate (Biolink); direction = outgoing (concept -> neighbor) or incoming (neighbor -> "
+        "concept); total = all such edges (only per_predicate shown)", "edges[]: subject, object (CURIEs, read as "
+        "subject predicate object); neighbor {id, name, category, n_variables: > 0 means usable in find_*}; negated "
+        "= true when the relationship does NOT hold; primary_knowledge_source = original source (infores:...); "
+        "aggregator_knowledge_source; knowledge_level (knowledge_assertion = stated by the source, "
+        "statistical_association, prediction, ...); agent_type (manual_agent = human curated, automated_agent, "
+        "text_mining_agent, ...); publications = up to 5 PMIDs; n_publications = all; FAERS_llr = FDA adverse-event "
+        "log-likelihood ratio, higher = stronger signal; qualified_predicate and *_qualifier = refinements (e.g. "
+        "object_direction_qualifier: increased); has_evidence; has_percentage, has_count, has_total = frequency "
+        "data", WARNINGS)
 async def explain_concept(concept_id: str, per_predicate: int = 5, predicates: list[str] | None = None) -> dict:
     """How a concept relates to others in the biomedical knowledge graph (ROBOKOP edges: has_phenotype,
     treats, causes, correlated_with, subclass_of, ...), grouped by predicate, with knowledge sources and
