@@ -8,14 +8,18 @@ query layer (`dug_mcp/kg.py`). Results are ranked by the edge evidence the v2 bu
 carries `evidence_paths`: the matched words, field, tier and the graph triples behind the match.
 Decisions: `docs/decisions/0002-v2-server.md`.
 
+The graph must come from dug-kg-builder with concept names (bdc-assist/dug-kg-builder#4 or later): the
+server checks for the `ConceptName` index at startup and refuses to start without it. The examples use a
+local FalkorDB on port 16381 serving that build as `bdc-all-v2`.
+
 ```bash
 uv sync
-REDIS_HOST=127.0.0.1 REDIS_PORT=16380 REDIS_GRAPH_NAME=bdc-all-v2 uv run uvicorn dug_mcp.app:app --port 8000
+REDIS_HOST=127.0.0.1 REDIS_PORT=16381 REDIS_GRAPH_NAME=bdc-all-v2 uv run uvicorn dug_mcp.app:app --port 8000
 #   /mcp  MCP streamable HTTP     /sse  MCP SSE (legacy clients)     /docs  REST OpenAPI     /health
 uv run python -m dug_mcp.app --stdio                       # MCP over stdio (Claude Desktop)
 
 uv run python -m pytest                                    # unit tests; live tests skip
-DUG_TEST_REDIS=redis://127.0.0.1:16380 uv run python -m pytest tests/test_live.py   # gates vs eval gold data
+DUG_TEST_REDIS=redis://127.0.0.1:16381 uv run python -m pytest tests/test_live.py   # gates vs eval gold data
 ```
 
 | MCP tool | REST | What |
@@ -31,13 +35,18 @@ DUG_TEST_REDIS=redis://127.0.0.1:16380 uv run python -m pytest tests/test_live.p
 | `cypher` | — | Read-only Cypher; registered only with `DUG_ENABLE_CYPHER=1` |
 
 `program=` restricts find_variables / find_studies / find_cohort. find_variables groups a question repeated
-at each visit (same description, same study) into one item with `repeats` (`group_repeats=false` to list
-each). `compact` drops evidence triples and dataset lists: on by default for MCP tools, off for REST.
-get_study returns the largest `max_datasets` (20) datasets plus `n_datasets`.
+at each visit (same description, same study) into one item with `repeats` and takes each study's best item in
+turn (`group_repeats=false` to list each, in evidence order). `compact` drops evidence triples and dataset
+lists: on by default for MCP tools, off for REST. get_study returns the largest `max_datasets` (20) datasets
+plus `n_datasets`, and its description's specific concepts (generic ones counted in `n_generic_concepts`).
+When far more variables mention a term than link to its concept, the tools warn ("thin coverage") and
+find_variables returns `text_matches`; rankings and counts stay concept-only.
 
 Env: `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_GRAPH_NAME` (default `bdc-all-v2`),
-`DUG_QUERY_TIMEOUT_MS` (5000), `DUG_ENABLE_CYPHER` (0). Text resolves to concepts locally (graph full-text
-index); Name Resolution SRI / SapBERT are called only when no exact local match exists.
+`DUG_QUERY_TIMEOUT_MS` (5000), `DUG_ENABLE_CYPHER` (0). Text resolves to concepts locally through the
+`ConceptName` full-text index, so the graph must come from dug-kg-builder#4 or later. Without an exact match,
+a term falls back to the closest name, then to part of the term; Name Resolution SRI / SapBERT are called
+only when both fail.
 
 Everything below documents the v1 server (`redismcp_server.py`, old `test` graph), which stays until cutover.
 
