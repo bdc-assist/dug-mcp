@@ -126,7 +126,7 @@ def test_extra_words_tolerates_plurals_and_stopwords():
     assert kg.content_words("bus") == ["bus"]  # 3 letters: kept
     assert kg.extra_words("covid", ["COVID-19", "severe COVID-19"]) == 1
     assert kg.extra_words("kidney stones", ["Kidney stone"]) == 0
-    assert kg.extra_words("pediatric asthma", ["asthma", "Epinephrine; asthma"]) is None  # one name must hold every word
+    assert kg.extra_words("pediatric asthma", ["asthma", "Epinephrine; asthma"]) is None  # one name holds them all
     assert kg.extra_words("heart attack in women", ["heart attack"]) is None
     assert kg.extra_words("the", ["the end"]) is None
 
