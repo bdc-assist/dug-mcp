@@ -32,7 +32,9 @@ GRAPH = os.getenv("REDIS_GRAPH_NAME", "bdc-all-v2")
 TIMEOUT_MS = int(os.getenv("DUG_QUERY_TIMEOUT_MS", "5000"))  # the image default (1000 ms) is too tight on a cold cache
 NAME_RESOLUTION_URL = "https://name-resolution-sri.renci.org/lookup"
 SAPBERT_URL = "https://sap-qdrant.apps.renci.org/annotate/"
-HUB = 5000  # concepts linked to more variables than this are mostly noise (Symptom, month, Visit, ...)
+# Concepts Dug's annotator alone links to more variables than this are mostly noise (Symptom, month, Visit, ...).
+# Lexical links don't count, as in dug-kg-builder's lexical pass: they put COVID-19 at 11,928 variables.
+HUB = 5000
 PLACEHOLDER = "No Study Description Available"  # 43 studies carry this instead of a description
 GENERIC = 0.10  # a concept named in this share of study descriptions says nothing about one study (Study, Data, ...)
 THIN_MIN = 20  # unlinked text hits needed before low link coverage is reported
@@ -90,7 +92,8 @@ CONCEPT_COUNTS = (
     "UNWIND $ids AS cid MATCH (c:`biolink:NamedThing` {id: cid}) "
     f"WHERE NOT c.category[0] IN {NOT_CONCEPT} "
     "OPTIONAL MATCH (c)<-[m:`biolink:mentions`]-(v:`biolink:StudyVariable`) WHERE m.confidence_tier <= 2 "
-    "RETURN cid AS id, c.name AS name, c.category[0] AS category, count(v) AS n_variables")
+    "RETURN cid AS id, c.name AS name, c.category[0] AS category, count(v) AS n_variables, "
+    "sum(CASE WHEN v IS NOT NULL AND m.link_source IS NULL THEN 1 ELSE 0 END) AS n_annotator")
 MENTIONED_BY = ("MATCH (c:`biolink:NamedThing`)<-[m:`biolink:mentions`]-(v:`biolink:StudyVariable`) "
                 "WHERE c.id IN $ids AND m.confidence_tier <= $max_tier " + VAR_PROGRAM)
 VARIABLE_PAGE = MENTIONED_BY + f"WITH v, min({KEY}) AS best RETURN v.id AS id ORDER BY best, id SKIP $skip LIMIT $limit"
@@ -243,11 +246,12 @@ def content_words(text: str | None) -> list[str]:
     return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in normalized(text).split() if w not in STOPWORDS]
 
 
-def extra_words(query: str, names: list[str]) -> int | None:
-    """Fewest words beyond the query's among `names` that contain every content word of `query`; None if no name
-    does. 'covid' vs ['COVID-19'] -> 1."""
+def closeness(query: str, name: str | None, synonyms: list[str]) -> tuple[int, bool] | None:
+    """(extra words, matched by a synonym only) for the closest of `name` and `synonyms` that contains every
+    content word of `query`, the name winning ties; None if none does. 'covid', 'COVID-19' -> (1, False)."""
     want = set(content_words(query))
-    return min((len(set(w) - want) for w in map(content_words, names) if want and want <= set(w)), default=None)
+    return min(((len(set(w) - want), i > 0) for i, w in enumerate(map(content_words, [name, *synonyms]))
+                if want and want <= set(w)), default=None)
 
 
 def sub_phrases(text: str) -> list[str]:
@@ -458,11 +462,13 @@ async def fetch_synonyms(text: str) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 async def concept_counts(ids: list[str]) -> dict[str, dict]:
-    """id -> {id, name, category, n_variables, hub} for the ids that are concepts in the graph."""
+    """id -> {id, name, category, n_variables, hub} for the ids that are concepts in the graph; hub counts
+    Dug's annotator links only."""
     if not ids:
         return {}
     rows = await run(CONCEPT_COUNTS, ids=list(dict.fromkeys(ids)))
-    return {r["id"]: {**r, "n_variables": int(r["n_variables"]), "hub": r["n_variables"] > HUB} for r in rows}
+    return {r["id"]: {"id": r["id"], "name": r["name"], "category": r["category"], "n_variables": int(r["n_variables"]),
+                      "hub": r["n_annotator"] > HUB} for r in rows}
 
 
 async def list_programs() -> dict:
@@ -539,17 +545,19 @@ async def search_concepts(query: str, limit: int = 10, external: bool = True) ->
     exact = [h for h in hits if h["field"]][:20]
     counts = await concept_counts([h["id"] for h in exact] + [h["id"] for h in hits[:limit]])
     for h in hits:
-        h.update(n_variables=counts.get(h["id"], {}).get("n_variables", 0))
+        c = counts.get(h["id"], {})
+        h.update(n_variables=c.get("n_variables", 0), hub=c.get("hub", False))
     hits.sort(key=lambda h: (not h["field"], h["field"] != "name", -h["n_variables"] if h["field"] else 0, h["order"]))
     concepts = [{"id": h["id"], "name": h["name"], "category": h["category"], "synonyms": (h["synonyms"] or [])[:5],
-                 "n_variables": h["n_variables"], "hub": h["n_variables"] > HUB,
+                 "n_variables": h["n_variables"], "hub": h["hub"],
                  "match": {"method": "local_exact" if h["field"] else "local_fts", "field": h["field"]}}
                 for h in hits[:limit]]
     if external and (not exact or len(hits) < 3):
         more, warnings = await external_concepts(query, {c["id"] for c in concepts})
         concepts += more
     if any(c["hub"] for c in concepts):
-        warnings.append(f"concepts marked hub link to over {HUB} variables and are mostly noise; prefer a specific concept")
+        warnings.append(f"concepts marked hub are linked by the annotator to over {HUB} variables and are mostly noise; "
+                        "prefer a specific concept")
     return {"query": query, "concepts": concepts, "warnings": warnings}
 
 
@@ -560,13 +568,13 @@ def exact_with_variables(res: dict) -> list[dict]:
 async def closest_concepts(text: str) -> tuple[list[dict], list[str]]:
     """Fallback for a term with no exact concept, first that finds concepts with variables:
     1. closest name: a name or short synonym containing every word of the term (plurals and stopwords aside),
-       fewest extra words, then most variables;
+       fewest extra words, the concept's own name before a synonym, then most variables;
     2. part of the term: exact matches of its sub-phrases, longest and rightmost first, single words only as
        the head noun;
     3. Name Resolution / SapBERT."""
-    ranked: dict[int, list[dict]] = {}
+    ranked: dict[tuple[int, bool], list[dict]] = {}
     for h in await concept_hits(text, limit=1000):
-        k = extra_words(text, [h["name"], *(h["synonyms"] or [])])
+        k = closeness(text, h["name"], h["synonyms"] or [])
         if k is not None:
             ranked.setdefault(k, []).append(h)
     for k in sorted(ranked):

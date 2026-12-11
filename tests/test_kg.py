@@ -121,14 +121,15 @@ def test_compact_keeps_the_explanation_only():
     assert "triples" in result["variables"][0]["evidence_paths"][0]  # input untouched
 
 
-def test_extra_words_tolerates_plurals_and_stopwords():
+def test_closeness_tolerates_plurals_and_stopwords():
     assert kg.content_words("Kids with Asthma") == ["kid", "asthma"]
     assert kg.content_words("bus") == ["bus"]  # 3 letters: kept
-    assert kg.extra_words("covid", ["COVID-19", "severe COVID-19"]) == 1
-    assert kg.extra_words("kidney stones", ["Kidney stone"]) == 0
-    assert kg.extra_words("pediatric asthma", ["asthma", "Epinephrine; asthma"]) is None  # one name holds them all
-    assert kg.extra_words("heart attack in women", ["heart attack"]) is None
-    assert kg.extra_words("the", ["the end"]) is None
+    assert kg.closeness("covid", "COVID-19", ["severe COVID-19"]) == (1, False)
+    assert kg.closeness("covid", "Post-COVID Conditions (Long COVID)", ["Chronic COVID"]) == (1, True)  # name wins ties
+    assert kg.closeness("kidney stones", "nephrolithiasis", ["Kidney stone"]) == (0, True)
+    assert kg.closeness("pediatric asthma", "asthma", ["Epinephrine; asthma"]) is None  # one name holds them all
+    assert kg.closeness("heart attack in women", "heart attack", []) is None
+    assert kg.closeness("the", "the end", []) is None
 
 
 def test_sub_phrases_longest_then_rightmost_then_head_noun():

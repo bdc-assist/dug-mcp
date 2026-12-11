@@ -49,11 +49,12 @@ WARNINGS = ("warnings: read first; says when a term was swapped for a near match
 PUBLICATION = ("category biolink:Publication on a concept usually means an index, score or form (UMLS intellectual "
                "product such as BODE index), not a paper")
 CONCEPT = ("resolved_concepts[]: what each input became. term = your input; id = concept CURIE; name; category = "
-           f"Biolink type ({PUBLICATION}); n_variables = variables linked at tier 1-2; hub = true above 5,000 "
-           "variables (too generic, mostly noise); match.method = local_exact (exact name/synonym), local_closest "
-           "(no exact match: the name containing all your words with the fewest extra ones; check it), "
-           "local_subphrase (exact match on part of your term; the warning names the words left as text), curie "
-           "(you gave the id), name_resolution / sapbert (external lookup); match.field = name or synonym")
+           f"Biolink type ({PUBLICATION}); n_variables = variables linked at tier 1-2; hub = true when the "
+           "annotator alone links it to over 5,000 variables (too generic, mostly noise); match.method = "
+           "local_exact (exact name/synonym), local_closest (no exact match: the name containing all your words "
+           "with the fewest extra ones; check it), local_subphrase (exact match on part of your term; the warning "
+           "names the words left as text), curie (you gave the id), name_resolution / sapbert (external lookup); "
+           "match.field = name or synonym")
 VARIABLE = ("variable: id = graph id (pass to get_variable); dug_id = dbGaP accession (phv...; non-dbGaP data such "
             "as RECOVER have synthetic ids); name = variable name, often a code (MF10); description = the question or "
             "measurement, the best guide to meaning; data_type; programs; studies[] {id, name, link = dbGaP page}; "
@@ -104,8 +105,8 @@ async def list_programs() -> dict:
 @mcp.tool()
 @fields("query", "concepts[]: id = CURIE (pass as concepts= or to explain_concept); name; category = Biolink "
         f"type ({PUBLICATION}); synonyms (up to 5); n_variables = variables linked at tier 1-2 (0 = no data to "
-        "find); hub = true above 5,000 variables (too generic); match.method = local_exact / local_fts / name_resolution / sapbert; "
-        "match.field = name or synonym when exact", WARNINGS)
+        "find); hub = true when the annotator alone links it to over 5,000 variables (too generic); match.method = "
+        "local_exact / local_fts / name_resolution / sapbert; match.field = name or synonym when exact", WARNINGS)
 async def search_concepts(query: str, limit: int = 10) -> dict:
     """Find biomedical concepts (diseases, phenotypes, measurements, drugs, ...) by name or synonym.
     Exact name/synonym matches come first; n_variables tells how many study variables link to each.
@@ -212,17 +213,18 @@ async def get_study(study_id: str, max_datasets: int = 20, compact: bool = True)
 
 
 @mcp.tool()
-@fields("concept {id, name, category, n_variables, hub}", "relationships[] = one per predicate and "
-        "direction: predicate (Biolink); direction = outgoing (concept -> neighbor) or incoming (neighbor -> "
-        "concept); total = all such edges (only per_predicate shown)", "edges[]: subject, object (CURIEs, read as "
-        "subject predicate object); neighbor {id, name, category, n_variables: > 0 means usable in find_*}; negated "
-        "= true when the relationship does NOT hold; primary_knowledge_source = original source (infores:...); "
-        "aggregator_knowledge_source; knowledge_level (knowledge_assertion = stated by the source, "
-        "statistical_association, prediction, ...); agent_type (manual_agent = human curated, automated_agent, "
-        "text_mining_agent, ...); publications = up to 5 PMIDs; n_publications = all; FAERS_llr = FDA adverse-event "
-        "log-likelihood ratio, higher = stronger signal; qualified_predicate and *_qualifier = refinements (e.g. "
-        "object_direction_qualifier: increased); has_evidence; has_percentage, has_count, has_total = frequency "
-        "data; has_adverse_event (FAERS) groups come last: see the FAERS warning", WARNINGS)
+@fields("concept {id, name, category, n_variables, hub = annotator links over 5,000 variables}",
+        "relationships[] = one per predicate and direction: predicate (Biolink); direction = outgoing (concept -> "
+        "neighbor) or incoming (neighbor -> concept); total = all such edges (only per_predicate shown)",
+        "edges[]: subject, object (CURIEs, read as subject predicate object); neighbor {id, name, category, "
+        "n_variables: > 0 means usable in find_*}; negated = true when the relationship does NOT hold; "
+        "primary_knowledge_source = original source (infores:...); aggregator_knowledge_source; knowledge_level "
+        "(knowledge_assertion = stated by the source, statistical_association, prediction, ...); agent_type "
+        "(manual_agent = human curated, automated_agent, text_mining_agent, ...); publications = up to 5 PMIDs; "
+        "n_publications = all; FAERS_llr = FDA adverse-event log-likelihood ratio, higher = stronger signal; "
+        "qualified_predicate and *_qualifier = refinements (e.g. object_direction_qualifier: increased); "
+        "has_evidence; has_percentage, has_count, has_total = frequency data; has_adverse_event (FAERS) groups come "
+        "last: see the FAERS warning", WARNINGS)
 async def explain_concept(concept_id: str, per_predicate: int = 5, predicates: list[str] | None = None) -> dict:
     """How a concept relates to others in the biomedical knowledge graph (ROBOKOP edges: has_phenotype,
     treats, causes, correlated_with, subclass_of, ...), grouped by predicate, with knowledge sources and
