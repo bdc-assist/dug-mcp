@@ -1,4 +1,5 @@
-"""Regression gates against a served v2 graph (gold data from dug-kg-builder/eval).
+"""Regression gates against a served v2 graph (gold data from dug-kg-builder/eval). Needs a graph built by
+dug-kg-builder with lexical links and ConceptName nodes (bdc-assist/dug-kg-builder#4).
 
     DUG_TEST_REDIS=redis://127.0.0.1:16380 REDIS_GRAPH_NAME=bdc-all-v2 uv run python -m pytest tests/test_live.py
 
@@ -11,6 +12,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -32,18 +34,19 @@ def run(coro):
     return LOOP.run_until_complete(coro)
 
 
-# (concept a, concept b, studies with tier <= 2 variables for both) from eval/results/auto.json a3_c5_cohort
+# (concept a, concept b, studies with tier <= 2 variables for both) from dug-kg-builder eval/results/auto-lexical.json
+# a3_c5_cohort, v2_tier_le_2 (auto.py on the rebuilt dump, with lexical links)
 COHORT_PAIRS = [
     ("MONDO:0004979", "MONDO:0011122", 6),   # asthma + obesity
-    ("MONDO:0005044", "MONDO:0005148", 3),   # hypertension + type 2 diabetes
-    ("MONDO:0005252", "MONDO:0004981", 29),  # heart failure + atrial fibrillation
-    ("MONDO:0005002", "MONDO:0004849", 0),   # COPD + emphysema
+    ("MONDO:0005044", "MONDO:0005148", 22),  # hypertension + type 2 diabetes
+    ("MONDO:0005252", "MONDO:0004981", 54),  # heart failure + atrial fibrillation
+    ("MONDO:0005002", "MONDO:0004849", 22),  # COPD + emphysema
     ("MONDO:0005296", "MONDO:0011122", 5),   # sleep apnea + obesity
-    ("MONDO:0011382", "MONDO:0005098", 12),  # sickle cell disease + stroke
-    ("MONDO:0100096", "HP:0012378", 15),     # COVID-19 + fatigue
-    ("MONDO:0005068", "HP:0003124", 3),      # myocardial infarction + hypercholesterolemia
-    ("UMLS:C0037369", "MONDO:0008903", 12),  # smoking + lung cancer
-    ("MONDO:0013600", "MONDO:0002050", 0),   # insomnia + depressed mood
+    ("MONDO:0011382", "MONDO:0005098", 18),  # sickle cell disease + stroke
+    ("MONDO:0100096", "HP:0012378", 20),     # COVID-19 + fatigue
+    ("MONDO:0005068", "HP:0003124", 19),     # myocardial infarction + hypercholesterolemia
+    ("UMLS:C0037369", "MONDO:0008903", 16),  # smoking + lung cancer
+    ("MONDO:0013600", "MONDO:0002050", 12),  # insomnia + depressed mood
 ]
 RANKED_CONCEPTS = ["MONDO:0004979", "MONDO:0011382", "HP:0012378", "UMLS:C0037369", "MONDO:0005044",
                    "MONDO:0005068", "MONDO:0011122"]
@@ -102,8 +105,8 @@ def test_id_lookups():
 
 
 def test_text_matches_reach_unannotated_variables():
-    out = run(kg.find_variables(query="heart attack", limit=10))
-    hit = [t for t in out["text_matches"] if t["id"] == "dbGaP:phs003740_MHXA33.v1.p1"]
+    out = run(kg.find_variables(query="EKG", limit=10))
+    hit = [t for t in out["text_matches"] if t["id"] == "dbGaP:phs002808_EKGHRS.v1.p1"]
     assert hit and hit[0]["dark"]
 
 
@@ -116,6 +119,9 @@ def test_hubs_stay_bounded():
 
 def test_latency():
     calls = [lambda: kg.search_concepts("heart attack", external=False), lambda: kg.find_variables(["asthma"]),
+             lambda: kg.find_variables(["COVID"]), lambda: kg.find_variables(["pediatric asthma"]),  # fallbacks
+             lambda: kg.find_variables(["heart attack in women"]),
+             lambda: kg.find_variables(THIN[0], program=THIN[1]), lambda: kg.find_studies(THIN[0], program=THIN[1]),
              lambda: kg.find_studies(["sickle cell disease"]), lambda: kg.find_cohort([["asthma"], ["obesity"]]),
              lambda: kg.get_variable("phv00000479.v1.p1"), lambda: kg.get_study("phs000007"),
              lambda: kg.explain_concept("MONDO:0004979"), lambda: kg.find_variables(["asthma"], program="RECOVER"),
@@ -164,6 +170,77 @@ def test_repeats_grouped():
     assert out["total"] > len(out["variables"])
 
 
+def test_copd_is_linked():
+    out = run(kg.find_variables(["COPD"]))
+    assert out["resolved_concepts"][0]["id"] == "MONDO:0005002" and out["total"] >= 300, out["total"]
+    assert "MONDO:0005002" in {p["concept"]["id"] for p in run(kg.get_variable("phv00021307"))["evidence_paths"]}
+
+
+def test_cohort_asthma_copd():
+    out = run(kg.find_cohort([["asthma"], ["COPD"]]))
+    assert out["total"] >= 20, out["total"]
+    assert any("COPDGene" in (s["name"] or "") or "LOTT" in (s["name"] or "") for s in out["studies"])
+
+
+def test_covid_in_recover():
+    out = run(kg.find_variables(["COVID-19"], program="RECOVER"))
+    assert out["resolved_concepts"][0]["id"] == "MONDO:0100096"
+    assert out["variables"] and all(v["programs"] == ["RECOVER"] for v in out["variables"])
+
+
+# A term with no concept links in a program whose variables mention it (EKG isn't a builder alias).
+THIN = (["EKG"], "RECOVER")
+
+
+def test_thin_coverage_is_reported_not_merged():
+    terms, prog = THIN
+    out = run(kg.find_variables(terms, program=prog))
+    assert out["total"] == 0 and not out["variables"], out["total"]  # text hits never become results
+    assert out["text_matches"] and out["text_total"] >= 100, out.get("text_total")
+    assert any("See text_matches" in w for w in out["warnings"]), out["warnings"]
+    studies = run(kg.find_studies(terms, program=prog))
+    assert studies["total"] == 0 and any(f"find_variables(query='{terms[0]}', program='{prog}')" in w
+                                         for w in studies["warnings"]), studies["warnings"]
+
+
+def test_long_covid_reaches_recover():
+    out = run(kg.find_studies(query="long COVID"))
+    assert {t["id"] for t in out["title_matches"]} & {"dbGaP:phs003461.v4.p1", "dbGaP:phs003463.v6.p1",
+                                                       "dbGaP:phs003768.v4.p1"}
+    assert any("program='RECOVER'" in w for w in out["warnings"])
+
+
+def test_fallback_resolution():
+    covid = run(kg.find_variables(["COVID"]))["resolved_concepts"]
+    assert covid[0]["id"] == "MONDO:0100096", covid
+    out = run(kg.find_variables(["pediatric asthma"]))
+    assert out["resolved_concepts"][0]["id"] == "MONDO:0004979", out["resolved_concepts"]
+    assert any("'pediatric'" in w for w in out["warnings"]), out["warnings"]
+    assert run(kg.find_variables(["heart attack in women"]))["resolved_concepts"][0]["id"] == "MONDO:0005068"
+
+
+def test_first_page_spreads_across_studies():
+    def per_study(out):
+        return Counter(v["studies"][0]["id"] for v in out["variables"])
+    assert len(per_study(run(kg.find_variables(["asthma"])))) >= 15
+    assert max(per_study(run(kg.find_variables(["BMI"]))).values()) <= 3
+
+
+def test_study_concepts_skip_generic():
+    study = run(kg.get_study("phs000284"))
+    names = {c["concept_name"] for c in study["concepts"]}
+    assert study["concepts"] and not names & {"Study", "Family", "Visit"}, names
+    assert study["n_generic_concepts"] > 0
+
+
+def test_faers_last_and_explained():
+    out = run(kg.explain_concept("MONDO:0004979"))
+    predicates = [g["predicate"] for g in out["relationships"]]
+    assert "biolink:has_adverse_event" in predicates and predicates[0] != "biolink:has_adverse_event"
+    assert predicates.index("biolink:has_adverse_event") == len(predicates) - 1
+    assert any("FAERS" in w for w in out["warnings"])
+
+
 def test_get_study_caps_datasets():
     study = run(kg.get_study("phs003461"))
     assert study["n_datasets"] == 6155 and len(study["datasets"]) == 20
@@ -188,19 +265,22 @@ def test_every_returned_field_is_described():
     """Each key a tool returns (full output) is named in that tool's description, so the LLM can read it."""
     from dug_mcp.app import mcp
     docs = {t.name: t.description for t in run(mcp.list_tools())}
-    calls = {
-        "list_programs": kg.list_programs(),
-        "search_concepts": kg.search_concepts("asthma", external=False),
-        "find_variables": kg.find_variables(["asthma"], "asthma", program="RECOVER"),
-        "find_studies": kg.find_studies(["asthma"], "ARIC"),
-        "find_cohort": kg.find_cohort([["asthma"], ["obesity", "BMI"]]),
-        "get_variable": kg.get_variable("phv00000479"),
-        "get_study": kg.get_study("phs003461"),
-        "explain_concept": kg.explain_concept("MONDO:0004979"),
-    }
+    calls = [
+        ("list_programs", kg.list_programs()),
+        ("search_concepts", kg.search_concepts("asthma", external=False)),
+        ("find_variables", kg.find_variables(["asthma"], "asthma", program="RECOVER")),
+        ("find_variables", kg.find_variables(THIN[0], program=THIN[1])),
+        ("find_studies", kg.find_studies(["asthma"], "ARIC")),
+        ("find_studies", kg.find_studies(query="long COVID")),
+        ("find_cohort", kg.find_cohort([["asthma"], ["obesity", "BMI"]])),
+        ("get_variable", kg.get_variable("phv00000479")),
+        ("get_study", kg.get_study("phs003461")),
+        ("get_study", kg.get_study("phs000284")),
+        ("explain_concept", kg.explain_concept("MONDO:0004979")),
+    ]
     missing = {}
-    for name, call in calls.items():
+    for name, call in calls:
         doc = docs[name]
         missing[name] = sorted({k for k in _keys(run(call)) if not re.search(rf"\b{re.escape(k)}\b", doc)
-                                and not (k.endswith("_qualifier") and "*_qualifier" in doc)})
+                                and not (k.endswith("_qualifier") and "*_qualifier" in doc)} | set(missing.get(name, [])))
     assert not any(missing.values()), missing
