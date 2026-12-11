@@ -6,6 +6,7 @@ Env: REDIS_HOST, REDIS_PORT, REDIS_PASSWORD, REDIS_GRAPH_NAME (default bdc-all-v
 DUG_QUERY_TIMEOUT_MS (5000), DUG_ENABLE_CYPHER (0: the raw read-only cypher tool is off).
 """
 
+import contextlib
 import inspect
 import os
 import sys
@@ -322,7 +323,16 @@ async def rest_explain_concept(concept_id: str, per_predicate: Annotated[int, Qu
 
 
 streamable = mcp.streamable_http_app()  # creates mcp.session_manager, run by the lifespan below
-app = FastAPI(title="Dug KG API", version="0.1.0", lifespan=lambda _: mcp.session_manager.run(),
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_):
+    await kg.check_graph()  # fail at startup, not with silently empty searches
+    async with mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(title="Dug KG API", version="0.1.0", lifespan=lifespan,
               description="Search BDC studies, variables and concepts in the Dug knowledge graph. "
                           "The same functions back the MCP tools at /mcp.")
 app.include_router(router)

@@ -440,6 +440,18 @@ async def ping() -> bool:
     return bool(await _graph().client.ping())
 
 
+async def check_graph() -> None:
+    """Refuse a graph without the ConceptName index (built before dug-kg-builder PR #4).
+
+    FalkorDB answers a query on a missing full-text index with no rows, not an error, so every text term
+    would silently resolve to nothing and fall through to Name Resolution/SapBERT.
+    """
+    labels = {row["label"] for row in await run("CALL db.indexes() YIELD label RETURN label")}
+    if "ConceptName" not in labels:
+        raise RuntimeError(f"graph {GRAPH!r} has no ConceptName index: load a dug-kg-builder build with concept "
+                           "names (PR #4 or later)")
+
+
 async def fetch_synonyms(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     """CURIEs from Name Resolution and SapBERT as (curie, source); the external fallback for concept search."""
     found, warnings = [], []

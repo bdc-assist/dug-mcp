@@ -1,7 +1,7 @@
 """Regression gates against a served v2 graph (gold data from dug-kg-builder/eval). Needs a graph built by
 dug-kg-builder with lexical links and ConceptName nodes (bdc-assist/dug-kg-builder#4).
 
-    DUG_TEST_REDIS=redis://127.0.0.1:16380 REDIS_GRAPH_NAME=bdc-all-v2 uv run python -m pytest tests/test_live.py
+    DUG_TEST_REDIS=redis://127.0.0.1:16381 REDIS_GRAPH_NAME=bdc-all-v2 uv run python -m pytest tests/test_live.py
 
 Skipped when DUG_TEST_REDIS is unset. Local services only: concept search runs with external=False.
 """
@@ -56,6 +56,10 @@ EVAL_ORDER = ("MATCH (c:`biolink:NamedThing` {id: $id})<-[m:`biolink:mentions`]-
               "WHEN 'token' THEN 1 ELSE 2 END, coalesce(m.candidate_rank, 99), m.program_frequency, v.id LIMIT 50")
 DIRECT_STUDIES = ("MATCH (s:`biolink:Study`)-[h:`biolink:has_part`]->(v:`biolink:StudyVariable` {id: $id}) "
                   "RETURN collect(s.id) AS studies")
+
+
+def test_graph_has_concept_names():
+    run(kg.check_graph())  # the server's startup check
 
 
 def test_lay_term_search():

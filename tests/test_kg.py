@@ -1,7 +1,10 @@
 """Pure-function tests for dug_mcp.kg (no Redis, no network)."""
 
+import asyncio
 import random
 from itertools import pairwise
+
+import pytest
 
 from dug_mcp import kg
 
@@ -172,3 +175,12 @@ def test_study_concepts_hide_generic_and_rank_specific_first():
     keep, hidden = kg.study_concepts(c, share)
     assert [x["concept"] for x in keep] == ["HP:rare", "HP:common", "HP:token", "HP:weak"]
     assert hidden == 1
+
+
+def test_check_graph_refuses_a_graph_without_concept_names(monkeypatch):
+    async def no_name_index(cypher, **params):
+        return [{"label": "biolink:NamedThing"}, {"label": "biolink:StudyVariable"}]
+
+    monkeypatch.setattr(kg, "run", no_name_index)
+    with pytest.raises(RuntimeError, match="ConceptName"):
+        asyncio.run(kg.check_graph())
