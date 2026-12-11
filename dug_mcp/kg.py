@@ -12,7 +12,8 @@ Query rules. Each one was hit on the live graph:
 5. Variable and study ids: match id = 'dbGaP:' + bare OR dug_id = bare. 131k synthetic variable ids are
    URL-encoded in id but raw in dug_id.
 6. Full text: every term is required and punctuation is syntax ('-' is NOT), so queries go through
-   fts_terms(); on 0 hits retry without stopwords.
+   fts_terms(); on 0 hits retry without stopwords. Phrases are those words in double quotes, alternatives
+   joined with ' | '. The index keeps stopwords: '"the"' matches 51k variables.
 7. RESULTSET_SIZE (10000) truncates silently, so page. Aggregation drops ORDER BY, so re-sort in
    Python. sum() returns floats.
 8. Filters on the far node ($prog IN v.programs) go in a WITH after the indexed MATCH. Inside the MATCH's
@@ -33,6 +34,28 @@ NAME_RESOLUTION_URL = "https://name-resolution-sri.renci.org/lookup"
 SAPBERT_URL = "https://sap-qdrant.apps.renci.org/annotate/"
 HUB = 5000  # concepts linked to more variables than this are mostly noise (Symptom, month, Visit, ...)
 PLACEHOLDER = "No Study Description Available"  # 43 studies carry this instead of a description
+GENERIC = 0.10  # a concept named in this share of study descriptions says nothing about one study (Study, Data, ...)
+THIN_MIN = 20  # unlinked text hits needed before low link coverage is reported
+ADVERSE = "biolink:has_adverse_event"
+FAERS_NOTE = ("has_adverse_event edges from FAERS are reporting associations: the drug was reported together with the "
+              "condition, often because it treats it. They don't show the drug causes it.")
+# One line per program, for list_programs and for matching program topics in find_studies. Team to confirm wording.
+PROGRAM_INFO = {
+    "BioLINCC": "NHLBI Biologic Specimen and Data Repository (BioLINCC): completed NHLBI clinical trials and cohorts.",
+    "TOPMed": "NHLBI Trans-Omics for Precision Medicine: whole-genome sequencing and other omics with phenotypes.",
+    "Parent": "Phenotype data from the parent cohort studies whose participants TOPMed sequenced.",
+    "COVID19": "NHLBI COVID-19 research: ACTIV-4 and C3PO trials, and C4R (COVID-19 in existing NHLBI cohorts).",
+    "HeartFailure": "Genomic studies (exome sequencing, genetic association, gene expression) of cardiovascular, "
+                    "lipid, lung and rare inherited disorders; only a few are about heart failure.",
+    "Imaging": "Medical images and ECG tracings from NHLBI trials and cohorts.",
+    "RECOVER": "NIH Researching COVID to Enhance Recovery: long COVID (post-acute sequelae of SARS-CoV-2, PASC) in "
+               "adults, children and autopsies.",
+    "DIR": "NHLBI Division of Intramural Research studies.",
+    "NSRR": "National Sleep Research Resource: sleep studies with polysomnography.",
+    "CureSC": "Cure Sickle Cell Initiative: the Sickle Cell Disease Natural History Data Resource.",
+    "LungMAP": "Molecular Atlas of Lung Development: molecular data from human lung tissue.",
+    "Reds": "Recipient Epidemiology and Donor Evaluation Study (REDS): blood donors and transfusion.",
+}
 
 NOT_CONCEPT = "['biolink:StudyVariable','biolink:Study','biolink:Dataset']"
 # Ranking key of a mention edge, lower is better; the order judged in dug-kg-builder/eval/sample.py.
@@ -40,25 +63,29 @@ KEY = ("[m.confidence_tier, CASE m.lexical_support WHEN 'exact' THEN 0 WHEN 'tok
        "coalesce(m.candidate_rank, 99), coalesce(m.program_frequency, 1)]")
 EVIDENCE = ("{concept: c.id, concept_name: c.name, matched_spans: m.matched_spans, span_fields: m.span_fields, "
             "lexical_support: m.lexical_support, confidence_tier: m.confidence_tier, candidate_rank: m.candidate_rank, "
-            "candidate_count: m.candidate_count, program_frequency: m.program_frequency}")
+            "candidate_count: m.candidate_count, program_frequency: m.program_frequency, link_source: m.link_source}")
 # Repeated variables (one question per visit) share a description within a study.
 REPEAT_KEY = "CASE WHEN v.description IS NULL OR v.description = '' THEN v.id ELSE toLower(v.description) END"
 HAS_DESC = f"NOT (s.description IS NULL OR s.description = '' OR s.description = '{PLACEHOLDER}')"
 VAR_PROGRAM = "WITH c, m, v WHERE $prog IS NULL OR $prog IN v.programs "
 EVIDENCE_FIELDS = ("matched_spans", "span_fields", "lexical_support", "confidence_tier", "candidate_rank",
-                   "candidate_count", "program_frequency")
-COMPACT_FIELDS = ("via", "concept", "matched_spans", "span_fields", "lexical_support", "confidence_tier", "score",
-                  "fts_terms")
+                   "candidate_count", "program_frequency", "link_source")
+COMPACT_FIELDS = ("via", "concept", "matched_spans", "span_fields", "lexical_support", "confidence_tier", "link_source",
+                  "score", "fts_terms")
 EDGE_FIELDS = {"primary_knowledge_source", "aggregator_knowledge_source", "knowledge_level", "agent_type", "negated",
                "qualified_predicate", "has_evidence", "FAERS_llr", "has_percentage", "has_count", "has_total"}
 
+# One ConceptName node (built by the dug-kg-builder loader) per name or synonym, so each name is scored on its own:
+# in the NamedThing index a concept's names are one text and many synonyms lower its score.
 CONCEPT_SEARCH = (
-    "CALL db.idx.fulltext.queryNodes('biolink:NamedThing', $q) YIELD node, score "
-    f"WHERE NOT node.category[0] IN {NOT_CONCEPT} "
-    "WITH node, score, [s IN coalesce(node.synonyms, []) WHERE size(s) <= $maxlen] AS short "
-    "RETURN node.id AS id, node.name AS name, node.category[0] AS category, short AS synonyms, score, "
-    "toLower(node.name) = $lc OR any(s IN short WHERE toLower(s) = $lc) AS exact "
-    "ORDER BY exact DESC, score DESC, id LIMIT 100")
+    "CALL db.idx.fulltext.queryNodes('ConceptName', $q) YIELD node, score "
+    "WITH node.concept_id AS cid, max(score) AS score, max(CASE WHEN toLower(node.text) = $lc THEN 1 ELSE 0 END) AS exact "
+    "WITH cid, score, exact ORDER BY exact DESC, score DESC, cid LIMIT $limit "
+    "MATCH (c:`biolink:NamedThing` {id: cid}) "
+    f"WHERE NOT c.category[0] IN {NOT_CONCEPT} "
+    "RETURN c.id AS id, c.name AS name, c.category[0] AS category, "
+    "[s IN coalesce(c.synonyms, []) WHERE size(s) <= $maxlen] AS synonyms, score, exact "
+    "ORDER BY exact DESC, score DESC, id")
 CONCEPT_COUNTS = (
     "UNWIND $ids AS cid MATCH (c:`biolink:NamedThing` {id: cid}) "
     f"WHERE NOT c.category[0] IN {NOT_CONCEPT} "
@@ -67,11 +94,16 @@ CONCEPT_COUNTS = (
 MENTIONED_BY = ("MATCH (c:`biolink:NamedThing`)<-[m:`biolink:mentions`]-(v:`biolink:StudyVariable`) "
                 "WHERE c.id IN $ids AND m.confidence_tier <= $max_tier " + VAR_PROGRAM)
 VARIABLE_PAGE = MENTIONED_BY + f"WITH v, min({KEY}) AS best RETURN v.id AS id ORDER BY best, id SKIP $skip LIMIT $limit"
+# Round robin across studies within each (tier, lexical support) band: each study's best item, then each
+# study's second, ... Ordering by the full key alone puts the biggest programs first for every concept.
 VARIABLE_PAGE_GROUPED = (
     MENTIONED_BY + f"WITH v, min({KEY}) AS best "
     "MATCH (s:`biolink:Study`)-[h:`biolink:has_part`]->(v) "
     f"WITH s.id AS sid, {REPEAT_KEY} AS d, min(best) AS best, collect(v.id) AS vids "
-    "WITH sid, d, best, vids ORDER BY best, vids[0] "
+    "WITH sid, best, vids ORDER BY best, vids[0] "
+    "WITH sid, best[0..2] AS band, collect([best, vids]) AS items "
+    "UNWIND range(0, size(items) - 1) AS pos "
+    "WITH band, pos, items[pos][0] AS best, items[pos][1] AS vids ORDER BY band, pos, best, vids[0] "
     "RETURN vids[0] AS id, size(vids) AS n, vids[0..5] AS ids SKIP $skip LIMIT $limit")
 VARIABLE_TOTAL = MENTIONED_BY + "RETURN count(DISTINCT v) AS n"
 HYDRATE = (
@@ -94,6 +126,12 @@ VARIABLE_TEXT = (
     "OPTIONAL MATCH (s:`biolink:Study`)-[h:`biolink:has_part`]->(node) "
     "RETURN node.id AS id, node.dug_id AS dug_id, node.name AS name, node.description AS description, score, n_mentions, "
     "collect(CASE WHEN s IS NULL THEN NULL ELSE {id: s.id, name: s.name, iri: s.iri} END) AS studies")
+TEXT_COVERAGE = (  # variables whose text matches $q, and how many of them have no link to the concepts
+    "CALL db.idx.fulltext.queryNodes('biolink:StudyVariable', $q) YIELD node "
+    "WITH node WHERE $prog IS NULL OR $prog IN node.programs "
+    "OPTIONAL MATCH (node)-[m:`biolink:mentions`]->(c:`biolink:NamedThing`) WHERE c.id IN $ids AND m.confidence_tier <= $max_tier "
+    "WITH node, count(m) AS k "
+    "RETURN count(node) AS n_text, sum(CASE WHEN k = 0 THEN 1 ELSE 0 END) AS n_text_only")
 STUDY_FIELDS = f"s.id AS id, s.name AS name, s.programs AS programs, s.iri AS iri, {HAS_DESC} AS has_description"
 STUDIES_BY_VARIABLES = (
     "MATCH (c:`biolink:NamedThing`)<-[m:`biolink:mentions`]-(v:`biolink:StudyVariable`)<-[h:`biolink:has_part`]-(s:`biolink:Study`) "
@@ -141,11 +179,14 @@ GET_VARIABLE = (
 GET_STUDY = (
     "MATCH (s:`biolink:Study`) WHERE {where} "
     "OPTIONAL MATCH (s)-[m:`biolink:mentions`]->(c:`biolink:NamedThing`) WHERE m.confidence_tier <= $max_tier "
-    "WITH s, c, m ORDER BY m.confidence_tier, size(m.matched_spans) DESC, c.id "
     "WITH s, collect(CASE WHEN c IS NULL THEN NULL ELSE {{concept: c.id, concept_name: c.name, category: c.category[0], "
-    "matched_spans: m.matched_spans, confidence_tier: m.confidence_tier}} END)[0..20] AS concepts "
+    "matched_spans: m.matched_spans, confidence_tier: m.confidence_tier, lexical_support: m.lexical_support}} END) AS concepts "
     "RETURN s.id AS id, s.dug_id AS dug_id, s.name AS name, s.programs AS programs, s.iri AS iri, "
     "left(s.description, 1500) AS description, size(s.description) AS description_chars, concepts")
+STUDY_COUNT = "MATCH (s:`biolink:Study`) RETURN count(s) AS n"
+STUDY_CONCEPT_COUNTS = (  # >= 2 only: 12k concepts appear in some description, over the 10000-row limit
+    "MATCH (s:`biolink:Study`)-[m:`biolink:mentions`]->(c:`biolink:NamedThing`) "
+    "WITH c.id AS id, count(DISTINCT s) AS n WHERE n >= 2 RETURN id, n")
 STUDY_DATASETS = (
     "MATCH (s:`biolink:Study` {id: $id})-[h:`biolink:has_part`]->(d:`biolink:Dataset`) "
     "OPTIONAL MATCH (d)-[hv:`biolink:has_part`]->(v:`biolink:StudyVariable`) "
@@ -194,6 +235,58 @@ def normalized(text: str | None) -> str:
 
 def is_curie(term: str) -> bool:
     return bool(_CURIE.match(term.strip()))
+
+
+def content_words(text: str | None) -> list[str]:
+    """Words of `text` for loose matching: lower case, no stopwords, a plural 's' dropped from words longer than
+    3 letters ('kids' -> 'kid')."""
+    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in normalized(text).split() if w not in STOPWORDS]
+
+
+def extra_words(query: str, names: list[str]) -> int | None:
+    """Fewest words beyond the query's among `names` that contain every content word of `query`; None if no name
+    does. 'covid' vs ['COVID-19'] -> 1."""
+    want = set(content_words(query))
+    return min((len(set(w) - want) for w in map(content_words, names) if want and want <= set(w)), default=None)
+
+
+def sub_phrases(text: str) -> list[str]:
+    """Parts of `text` to look up when it has no concept: runs of two or more words that start and end with a
+    content word, longest first and rightmost first, then the head noun (the last content word)."""
+    words = normalized(text).split()
+    out = [" ".join(words[i:i + n]) for n in range(len(words) - 1, 1, -1) for i in range(len(words) - n, -1, -1)
+           if words[i] not in STOPWORDS and words[i + n - 1] not in STOPWORDS]
+    head = [w for w in words if w not in STOPWORDS][-1:]
+    return out + head if head and head != words else out
+
+
+def phrase_query(texts: list[str]) -> str:
+    """A full-text query matching any of `texts` as a phrase: '"copd" | "chronic obstructive pulmonary disease"'.
+    Texts of stopwords only are left out (the index keeps stopwords)."""
+    phrases = dict.fromkeys(fts_terms(t).lower() for t in texts if content_words(t))
+    return " | ".join(f'"{p}"' for p in phrases)
+
+
+def is_thin(linked: int, n_text: int, n_text_only: int) -> bool:
+    """Concept links cover a term poorly: none while the text has hits, or fewer than half the text hits with
+    at least THIN_MIN text hits unlinked."""
+    return n_text_only > 0 and (linked == 0 or (n_text_only >= THIN_MIN and linked < n_text / 2))
+
+
+def programs_described(query: str, info: dict[str, str]) -> list[str]:
+    """Programs whose description contains every content word of `query` ('long COVID' -> RECOVER)."""
+    want = set(content_words(query))
+    return [p for p, text in info.items() if want and want <= set(content_words(text))]
+
+
+def study_concepts(concepts: list[dict], share: dict[str, float]) -> tuple[list[dict], int]:
+    """A study description's concepts, most telling first: tier, exact lexical support, then rarest across
+    study descriptions (`share`). Concepts in at least GENERIC of descriptions are dropped; returns the rest
+    and how many were dropped."""
+    keep = [c for c in concepts if share.get(c["concept"], 0) < GENERIC]
+    keep.sort(key=lambda c: (c["confidence_tier"], c.get("lexical_support") != "exact", share.get(c["concept"], 0),
+                             c["concept"]))
+    return keep, len(concepts) - len(keep)
 
 
 def match_program(name: str | None, programs: list[str]) -> str | None:
@@ -321,6 +414,7 @@ def edge_fields(props: dict) -> dict:
 _redis: aioredis.Redis | None = None
 _predicates: list[str] | None = None
 _programs: list[dict] | None = None
+_study_share: dict[str, float] | None = None
 
 
 def _graph():
@@ -376,8 +470,19 @@ async def list_programs() -> dict:
     global _programs
     if _programs is None:
         rows = await run(PROGRAMS)
-        _programs = [{**r, "n_studies": int(r["n_studies"]), "n_variables": int(r["n_variables"])} for r in rows]
+        _programs = [{**r, "description": PROGRAM_INFO.get(r["name"]), "n_studies": int(r["n_studies"]),
+                      "n_variables": int(r["n_variables"])} for r in rows]
     return {"programs": _programs}
+
+
+async def study_concept_share() -> dict[str, float]:
+    """Concept id -> share of studies whose description mentions it, for concepts in two or more (read once)."""
+    global _study_share
+    if _study_share is None:
+        total, rows = await asyncio.gather(run(STUDY_COUNT), run(STUDY_CONCEPT_COUNTS))
+        n = int(total[0]["n"]) or 1
+        _study_share = {r["id"]: int(r["n"]) / n for r in rows}
+    return _study_share
 
 
 async def canonical_program(name: str | None) -> str | None:
@@ -395,18 +500,38 @@ async def canonical_program(name: str | None) -> str | None:
 # Tools (shared by MCP and REST)
 # ---------------------------------------------------------------------------------------------------
 
-async def search_concepts(query: str, limit: int = 10, external: bool = True) -> dict:
-    """Concepts matching `query`: full-text hits with exact name/synonym matches first, then the concept
-    with the most variables; Name Resolution / SapBERT only when nothing matches exactly."""
-    warnings: list[str] = []
-    want = normalized(query)
-    hits = []
+async def concept_hits(query: str, limit: int = 100) -> list[dict]:
+    """Concepts whose names match `query` in the ConceptName full-text index, one row per concept (its best
+    name's score), exact name/synonym matches first; on no hits, retried without stopwords."""
     for drop in (False, True):
         terms = fts_terms(query, drop_stopwords=drop)
-        if terms:
-            hits = await run(CONCEPT_SEARCH, q=terms, lc=query.lower().strip(), maxlen=len(query) + 8)
+        hits = await run(CONCEPT_SEARCH, q=terms, lc=query.lower().strip(), maxlen=len(query) + 8,
+                         limit=limit) if terms else []
         if hits:
-            break
+            return hits
+    return []
+
+
+async def external_concepts(query: str, seen: set[str]) -> tuple[list[dict], list[str]]:
+    """Concepts with variables from Name Resolution / SapBERT, minus `seen` (which it extends)."""
+    found, warnings = await fetch_synonyms(query)
+    found = [(curie, src) for curie, src in found if curie not in seen]
+    counts = await concept_counts([curie for curie, _ in found])
+    out = []
+    for curie, src in found:
+        c = counts.get(curie)
+        if c and c["n_variables"] > 0 and curie not in seen:
+            seen.add(curie)
+            out.append({**c, "synonyms": [], "match": {"method": src, "field": None}})
+    return out, warnings
+
+
+async def search_concepts(query: str, limit: int = 10, external: bool = True) -> dict:
+    """Concepts matching `query`: full-text hits on concept names with exact name/synonym matches first, then
+    the concept with the most variables; Name Resolution / SapBERT only when nothing matches exactly."""
+    warnings: list[str] = []
+    want = normalized(query)
+    hits = await concept_hits(query)
     for i, h in enumerate(hits):
         h["order"] = i
         h["field"] = ("name" if normalized(h["name"]) == want
@@ -420,25 +545,56 @@ async def search_concepts(query: str, limit: int = 10, external: bool = True) ->
                  "n_variables": h["n_variables"], "hub": h["n_variables"] > HUB,
                  "match": {"method": "local_exact" if h["field"] else "local_fts", "field": h["field"]}}
                 for h in hits[:limit]]
-
     if external and (not exact or len(hits) < 3):
-        found, warnings = await fetch_synonyms(query)
-        seen = {c["id"] for c in concepts}
-        found = [(curie, src) for curie, src in found if curie not in seen]
-        counts = await concept_counts([curie for curie, _ in found])
-        for curie, src in found:
-            c = counts.get(curie)
-            if c and c["n_variables"] > 0 and curie not in seen:
-                seen.add(curie)
-                concepts.append({**c, "synonyms": [], "match": {"method": src, "field": None}})
+        more, warnings = await external_concepts(query, {c["id"] for c in concepts})
+        concepts += more
     if any(c["hub"] for c in concepts):
         warnings.append(f"concepts marked hub link to over {HUB} variables and are mostly noise; prefer a specific concept")
     return {"query": query, "concepts": concepts, "warnings": warnings}
 
 
+def exact_with_variables(res: dict) -> list[dict]:
+    return [c for c in res["concepts"] if c["n_variables"] > 0 and c["match"]["method"] == "local_exact"][:5]
+
+
+async def closest_concepts(text: str) -> tuple[list[dict], list[str]]:
+    """Fallback for a term with no exact concept, first that finds concepts with variables:
+    1. closest name: a name or short synonym containing every word of the term (plurals and stopwords aside),
+       fewest extra words, then most variables;
+    2. part of the term: exact matches of its sub-phrases, longest and rightmost first, single words only as
+       the head noun;
+    3. Name Resolution / SapBERT."""
+    ranked: dict[int, list[dict]] = {}
+    for h in await concept_hits(text, limit=1000):
+        k = extra_words(text, [h["name"], *(h["synonyms"] or [])])
+        if k is not None:
+            ranked.setdefault(k, []).append(h)
+    for k in sorted(ranked):
+        counts = await concept_counts([h["id"] for h in ranked[k]])
+        best = max((c for c in counts.values() if c["n_variables"] > 0), key=lambda c: c["n_variables"], default=None)
+        if best:
+            return ([{**best, "match": {"method": "local_closest", "field": None}}],
+                    [f"no exact concept for '{text}'; using the closest name {best['id']} ({best['name']})"])
+    phrases = sub_phrases(text)
+    for n in sorted({len(p.split()) for p in phrases}, reverse=True):
+        group = [p for p in phrases if len(p.split()) == n]
+        for p, res in zip(group, await asyncio.gather(*(search_concepts(p, external=False) for p in group))):
+            pick = exact_with_variables(res)
+            if pick:
+                dropped = " ".join(w for w in normalized(text).split() if w not in STOPWORDS and w not in p.split())
+                warning = (f"no concept for '{text}'; using '{p}' ({pick[0]['id']} {pick[0]['name']}); '{dropped}' "
+                           f"only matches as text (find_variables(query='{text}') lists text_matches)")
+                return [{**c, "match": {**c["match"], "method": "local_subphrase"}} for c in pick], [warning]
+    found, warnings = await external_concepts(text, set())
+    if found:
+        warnings.append(f"no local concept for '{text}'; using {found[0]['match']['method']} match {found[0]['id']} "
+                        f"({found[0]['name']})")
+    return found[:1], warnings
+
+
 async def resolve(terms: list[str], loose: bool = True) -> tuple[list[str], list[dict], list[str]]:
     """Concept ids for CURIEs and free-text terms. Text resolves to its exact matches that have variables
-    (at most 5); with `loose`, failing that, to the best full-text hit with variables."""
+    (at most 5); with `loose`, failing that, to closest_concepts()."""
     terms = [t.strip() for t in terms if t and t.strip()]
     curies, texts = [t for t in terms if is_curie(t)], [t for t in terms if not is_curie(t)]
     resolved, warnings = [], []
@@ -448,19 +604,59 @@ async def resolve(terms: list[str], loose: bool = True) -> tuple[list[str], list
             resolved.append({**counts[c], "term": c, "match": {"method": "curie"}})
         else:
             warnings.append(f"{c} is not a concept in the graph")
-    for text, res in zip(texts, await asyncio.gather(*(search_concepts(t, external=loose) for t in texts))):
-        usable = [c for c in res["concepts"] if c["n_variables"] > 0]
-        pick = [c for c in usable if c["match"]["method"] == "local_exact"][:5] or (usable[:1] if loose else [])
+    for text, res in zip(texts, await asyncio.gather(*(search_concepts(t, external=False) for t in texts))):
+        pick, more = exact_with_variables(res), []
+        if not pick and loose:
+            pick, more = await closest_concepts(text)
         if not pick:
             warnings.append(f"no exact concept with variables for '{text}'" if not loose
                             else f"no concept with variables found for '{text}'")
-        elif pick[0]["match"]["method"] != "local_exact":
-            warnings.append(f"no exact concept for '{text}'; using closest match {pick[0]['id']} ({pick[0]['name']})")
         resolved += [{**c, "term": text} for c in pick]
-        warnings += res["warnings"]
+        warnings += res["warnings"] + more
     for c in resolved:
         c.pop("synonyms", None)
     return list(dict.fromkeys(c["id"] for c in resolved)), resolved, list(dict.fromkeys(warnings))
+
+
+async def coverage(terms: list[str], resolved: list[dict], max_tier: int, prog: str | None,
+                   linked: int | None = None) -> dict | None:
+    """Thin-coverage probe: variables (in `prog`) whose text mentions the input terms or the resolved concepts'
+    names as a phrase, against those linked to the concepts (`linked`, counted when None). Returns the counts
+    when is_thin(), else None; skipped when every concept is a hub. It only reports: rankings and totals stay
+    concept-only."""
+    if resolved and all(c.get("hub") for c in resolved):
+        return None
+    texts: dict[str, str] = {}
+    for t in [*(t for t in terms if t and not is_curie(t)), *(c["name"] for c in resolved if c.get("name"))]:
+        if content_words(t):
+            texts.setdefault(normalized(t), t.strip())
+    if not texts:
+        return None
+    ids = list(dict.fromkeys(c["id"] for c in resolved))
+    params, fts = {"ids": ids, "max_tier": max_tier, "prog": prog}, phrase_query(list(texts.values()))
+    if linked is None and ids:
+        rows, total = await asyncio.gather(run(TEXT_COVERAGE, q=fts, **params), run(VARIABLE_TOTAL, **params))
+        linked = int(total[0]["n"])
+    else:
+        rows = await run(TEXT_COVERAGE, q=fts, **params)
+    n_text, n_text_only, linked = int(rows[0]["n_text"]), int(rows[0]["n_text_only"] or 0), linked or 0
+    if not is_thin(linked, n_text, n_text_only):
+        return None
+    return {"texts": list(texts.values()), "fts": fts, "linked": linked, "n_text": n_text,
+            "n_text_only": n_text_only, "names": list(dict.fromkeys(c["name"] for c in resolved if c.get("name")))}
+
+
+def thin_warning(cov: dict, prog: str | None, listed: bool) -> str:
+    """The thin-coverage warning: with `listed` (find_variables, text_matches attached) both counts, otherwise
+    the unlinked count and the call that lists them."""
+    said = " or ".join(f"'{t}'" for t in cov["texts"][:3])
+    names, where = " / ".join(cov["names"]) or "any concept", f" in {prog}" if prog else ""
+    if listed:
+        return (f"{cov['linked']:,} variables{where} are linked to {names}, but {cov['n_text']:,} mention {said} in "
+                "their text; concept annotation misses some terms. See text_matches.")
+    call = f"find_variables(query='{cov['texts'][0]}'" + (f", program='{prog}')" if prog else ")")
+    return (f"{cov['n_text_only']:,} variables{where} mention {said} in their text but aren't linked to {names}; "
+            f"concept annotation misses some terms. Call {call} to see them.")
 
 
 async def hydrate(vids: list[str], ids: list[str], max_tier: int) -> dict[str, dict]:
@@ -475,7 +671,9 @@ async def find_variables(concepts: list[str] | None = None, query: str | None = 
                          group_repeats: bool = True) -> dict:
     """Variables linked to the concepts (or to what `query` resolves to), best evidence first; with a
     `query`, the first page also lists text matches among unannotated variables. With `group_repeats`,
-    variables sharing a description within a study (one question asked at each visit) are one item."""
+    variables sharing a description within a study (one question asked at each visit) are one item, and
+    the page takes each study's best item in turn within a tier band. When concept links cover the terms
+    thinly (coverage()), the first page warns and lists text matches even without `query`."""
     if not concepts and not query:
         raise ValueError("give concepts or query")
     prog = await canonical_program(program)
@@ -495,18 +693,24 @@ async def find_variables(concepts: list[str] | None = None, query: str | None = 
                     item["repeats"] = {"n": int(r["n"]), "ids": r["ids"]}
                 variables.append(item)
     out = {"resolved_concepts": resolved, "program": prog, "total": total, "offset": offset, "variables": variables}
-    if query and offset == 0:
+    if offset == 0:
+        thin = await coverage(concepts or [query], resolved, max_tier, prog, linked=total)
         seen = {v["id"] for v in variables}
-        out["text_matches"] = [t for t in await text_matches(query, min(limit, 10), prog) if t["id"] not in seen]
+        if query or thin:
+            found = await text_matches(query, min(limit, 10), prog, fts=None if query else thin["fts"])
+            out["text_matches"] = [t for t in found if t["id"] not in seen]
+        if thin:
+            out["text_total"] = thin["n_text"]
+            warnings.append(thin_warning(thin, prog, listed=True))
     out["warnings"] = warnings
     return out
 
 
-async def text_matches(query: str, limit: int, prog: str | None = None) -> list[dict]:
-    """Variables whose name/description contain the query words (reaches the unannotated ones)."""
+async def text_matches(query: str | None, limit: int, prog: str | None = None, fts: str | None = None) -> list[dict]:
+    """Variables whose name/description contain the query words (reaches the unannotated ones); `fts` is a
+    ready full-text query used instead."""
     rows, terms = [], ""
-    for drop in (False, True):
-        terms = fts_terms(query, drop_stopwords=drop)
+    for terms in [fts] if fts else [fts_terms(query, drop_stopwords=drop) for drop in (False, True)]:
         if terms:
             rows = await run(VARIABLE_TEXT, q=terms, limit=limit, prog=prog)
         if rows:
@@ -524,9 +728,9 @@ async def text_matches(query: str, limit: int, prog: str | None = None) -> list[
     return out
 
 
-async def title_matches(query: str) -> list[dict]:
+async def title_matches(query: str, programs: list[str] = ()) -> list[dict]:
     """Studies matching `query`: names containing it (case-insensitive) first, then full-text hits on
-    name and description."""
+    name and description, then the largest studies (up to 5 each) of `programs`."""
     terms = fts_terms(query)
     rows = await run(STUDY_NAME_CONTAINS, lc=query.lower().strip()) + (await run(STUDY_TEXT, q=terms) if terms else [])
     seen, out = set(), []
@@ -534,7 +738,11 @@ async def title_matches(query: str) -> list[dict]:
         if r["id"] not in seen:
             seen.add(r["id"])
             out.append({**study_ref(r), "programs": r["programs"]})
-    return out[:8]
+    out = out[:8]
+    for p in programs:
+        largest = sorted(await run(PROGRAM_STUDIES, prog=p), key=lambda r: (-r["n_variables"], r["id"]))
+        out += [{**study_ref(r), "programs": r["programs"]} for r in largest if r["id"] not in seen][:5]
+    return out
 
 
 async def find_studies(concepts: list[str] | None = None, query: str | None = None, max_tier: int = 2,
@@ -553,15 +761,16 @@ async def find_studies(concepts: list[str] | None = None, query: str | None = No
             warnings.append(f"'{query}' is a program: showing its studies (same as program='{as_program}')")
     if not concepts and not topic and not prog:
         raise ValueError("give concepts, query or program")
-    ids, resolved = [], []
+    ids, resolved, thin = [], [], None
     if concepts or topic:
         ids, resolved, more = await resolve(concepts or [topic], loose=bool(concepts))
         warnings += more
     studies: dict[str, dict] = {}
     if ids:
-        by_vars, by_desc = await asyncio.gather(
+        by_vars, by_desc, thin = await asyncio.gather(
             run(STUDIES_BY_VARIABLES, ids=ids, max_tier=max_tier, prog=prog),
-            run(STUDY_MENTIONS, ids=ids, max_tier=max_tier, prog=prog))
+            run(STUDY_MENTIONS, ids=ids, max_tier=max_tier, prog=prog),
+            coverage(concepts or [topic], resolved, max_tier, prog))
         for r in by_vars:
             studies[r["id"]] = {**r, "n_variables": int(r["n_variables"]), "n_tier1": int(r["n_tier1"]), "evidence": [],
                                 "top_ids": first_per_description(r["top"], per_study)}
@@ -582,9 +791,14 @@ async def find_studies(concepts: list[str] | None = None, query: str | None = No
                             "top_variables": [example(variable_item(rows[v])) for v in s["top_ids"] if v in rows]})
     if any(not s["has_description"] for s in out_studies) and ids:
         warnings.append("studies with has_description=false can't be about_concept and rank by variable counts only")
+    if thin:
+        warnings.append(thin_warning(thin, prog, listed=False))
     out = {"resolved_concepts": resolved, "program": prog, "total": len(ranked), "offset": offset, "studies": out_studies}
     if query:
-        out["title_matches"] = await title_matches(query)
+        described = [] if prog else programs_described(query, PROGRAM_INFO)
+        out["title_matches"] = await title_matches(query, described)
+        warnings += [f"'{query}' matches the description of program {p} ({PROGRAM_INFO[p]}): its largest studies are "
+                     f"in title_matches; pass program='{p}' to search inside it" for p in described]
     out["warnings"] = warnings
     return out
 
@@ -606,7 +820,9 @@ async def find_cohort(groups: list[list[str] | str], max_tier: int = 2, limit: i
     if not all(id_groups):
         out["warnings"] = [*warnings, "a group resolved to no concepts, so no study can cover every group"]
         return out
-    rows = await run(COHORT, groups=id_groups, max_tier=max_tier, prog=prog)
+    rows, *thin = await asyncio.gather(run(COHORT, groups=id_groups, max_tier=max_tier, prog=prog),
+                                       *(coverage(g, res, max_tier, prog) for g, (_, res, _) in zip(groups, resolved_groups)))
+    warnings += [thin_warning(t, prog, listed=False) for t in thin if t]
     for r in rows:
         r["per_group"] = sorted(r["per_group"], key=lambda g: g["group"])
         r["n_variables"] = sum(int(g["n_variables"]) for g in r["per_group"])
@@ -655,20 +871,22 @@ async def get_variable(variable_id: str, max_tier: int = 2) -> dict:
 
 
 async def get_study(study_id: str, max_tier: int = 2, max_datasets: int = 20) -> dict:
-    """One study by prefixed, bare or versionless id (newest version): top concepts, largest datasets,
-    variable count."""
+    """One study by prefixed, bare or versionless id (newest version): its description's most specific
+    concepts (study_concepts()), largest datasets, variable count."""
     where, params = id_filter("s", study_id)
     rows = await run(GET_STUDY.format(where=where), max_tier=max_tier, **params)
     if not rows:
         raise LookupError(f"study {study_id} not found")
     rows.sort(key=lambda r: version_key(r["dug_id"]))
     s = rows[-1]
-    datasets, count = await asyncio.gather(run(STUDY_DATASETS, id=s["id"]), run(STUDY_VARIABLE_COUNT, id=s["id"]))
+    datasets, count, share = await asyncio.gather(run(STUDY_DATASETS, id=s["id"]), run(STUDY_VARIABLE_COUNT, id=s["id"]),
+                                                  study_concept_share())
     described = has_description(s["description"])
+    concepts, n_generic = study_concepts(clean(s["concepts"]), share)
     out = {**study_ref(s), "dug_id": s["dug_id"], "programs": s["programs"], "has_description": described,
            "description": s["description"] if described else None,
-           "n_variables": int(count[0]["n"]), "concepts": clean(s["concepts"]), "n_datasets": len(datasets),
-           "datasets": [{**d, "n_variables": int(d["n_variables"])} for d in datasets[:max_datasets]]}
+           "n_variables": int(count[0]["n"]), "concepts": concepts[:20], "n_generic_concepts": n_generic,
+           "n_datasets": len(datasets), "datasets": [{**d, "n_variables": int(d["n_variables"])} for d in datasets[:max_datasets]]}
     if described and (s["description_chars"] or 0) > len(s["description"]):
         out["description_truncated"] = True
     if len(rows) > 1:
@@ -687,7 +905,8 @@ async def predicates() -> list[str]:
 
 async def explain_concept(concept_id: str, per_predicate: int = 5, only: list[str] | None = None) -> dict:
     """A concept and its knowledge-graph neighbours (ROBOKOP edges) grouped by predicate and direction,
-    negated edges first, each neighbour with how many variables it links to."""
+    largest groups first but has_adverse_event (FAERS) last, negated edges first within a group, each
+    neighbour with how many variables it links to."""
     info = (await concept_counts([concept_id])).get(concept_id)
     if not info:
         raise LookupError(f"concept {concept_id} not found")
@@ -710,9 +929,12 @@ async def explain_concept(concept_id: str, per_predicate: int = 5, only: list[st
                                                                        "n_variables": n}, **edge_fields(e["edge"])})
         groups.append({"predicate": r["predicate"], "direction": "outgoing" if r["outgoing"] else "incoming",
                        "total": int(r["total"]), "edges": edges})
-    return {"concept": info, "relationships": groups,
-            "warnings": ["negated edges state the relationship does NOT hold"] if any(
-                e.get("negated") for g in groups for e in g["edges"]) else []}
+    groups.sort(key=lambda g: g["predicate"] == ADVERSE)  # FAERS has the most edges but the weakest meaning
+    warnings = ["negated edges state the relationship does NOT hold"] if any(
+        e.get("negated") for g in groups for e in g["edges"]) else []
+    if any(g["predicate"] == ADVERSE for g in groups):
+        warnings.append(FAERS_NOTE)
+    return {"concept": info, "relationships": groups, "warnings": warnings}
 
 
 def _plain(val):

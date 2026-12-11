@@ -119,3 +119,55 @@ def test_compact_keeps_the_explanation_only():
     assert small["studies"][0]["datasets"] == [{"id": "d"}]  # study dataset lists stay (get_study caps them)
     assert "triples" not in small["studies"][0]["study_evidence"][0]
     assert "triples" in result["variables"][0]["evidence_paths"][0]  # input untouched
+
+
+def test_extra_words_tolerates_plurals_and_stopwords():
+    assert kg.content_words("Kids with Asthma") == ["kid", "asthma"]
+    assert kg.content_words("bus") == ["bus"]  # 3 letters: kept
+    assert kg.extra_words("covid", ["COVID-19", "severe COVID-19"]) == 1
+    assert kg.extra_words("kidney stones", ["Kidney stone"]) == 0
+    assert kg.extra_words("pediatric asthma", ["asthma", "Epinephrine; asthma"]) is None  # one name must hold every word
+    assert kg.extra_words("heart attack in women", ["heart attack"]) is None
+    assert kg.extra_words("the", ["the end"]) is None
+
+
+def test_sub_phrases_longest_then_rightmost_then_head_noun():
+    assert kg.sub_phrases("heart attack in women") == ["attack in women", "heart attack", "women"]
+    assert kg.sub_phrases("pediatric asthma") == ["asthma"]
+    assert kg.sub_phrases("kids with asthma") == ["asthma"]  # 'with asthma' / 'kids with' end on a stopword
+    assert kg.sub_phrases("severe acute respiratory syndrome") == [
+        "acute respiratory syndrome", "severe acute respiratory", "respiratory syndrome", "acute respiratory",
+        "severe acute", "syndrome"]
+    assert kg.sub_phrases("covid") == [] and kg.sub_phrases("") == []
+
+
+def test_phrase_query_and_thin_rule():
+    assert (kg.phrase_query(["COPD", "chronic obstructive pulmonary disease", "copd", "the", "Crohn's"])
+            == '"copd" | "chronic obstructive pulmonary disease" | "crohn s"')
+    assert kg.phrase_query(["of the"]) == ""
+    assert kg.is_thin(9, 183, 175)            # COPD on bdc-all-v2: 9 linked, 183 mention it
+    assert kg.is_thin(0, 5, 5)                # nothing linked at all
+    assert not kg.is_thin(1149, 1254, 115)    # asthma
+    assert not kg.is_thin(10, 30, 19)         # too few unlinked hits
+    assert not kg.is_thin(100, 150, 25)       # links cover at least half
+    assert not kg.is_thin(0, 0, 0)
+
+
+def test_programs_described():
+    assert kg.programs_described("long COVID", kg.PROGRAM_INFO) == ["RECOVER"]
+    assert set(kg.programs_described("covid", kg.PROGRAM_INFO)) == {"COVID19", "RECOVER"}
+    assert kg.programs_described("sickle cell", kg.PROGRAM_INFO) == ["CureSC"]
+    assert kg.programs_described("asthma", kg.PROGRAM_INFO) == []
+    assert kg.programs_described("the", kg.PROGRAM_INFO) == []
+
+
+def test_study_concepts_hide_generic_and_rank_specific_first():
+    c = [{"concept": "UMLS:study", "confidence_tier": 1, "lexical_support": "exact"},
+         {"concept": "HP:common", "confidence_tier": 1, "lexical_support": "exact"},
+         {"concept": "HP:rare", "confidence_tier": 1, "lexical_support": "exact"},
+         {"concept": "HP:token", "confidence_tier": 1, "lexical_support": "token"},
+         {"concept": "HP:weak", "confidence_tier": 2, "lexical_support": "exact"}]
+    share = {"UMLS:study": 0.8, "HP:common": 0.05, "HP:rare": 0.006}
+    keep, hidden = kg.study_concepts(c, share)
+    assert [x["concept"] for x in keep] == ["HP:rare", "HP:common", "HP:token", "HP:weak"]
+    assert hidden == 1
